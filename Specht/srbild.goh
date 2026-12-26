@@ -34,6 +34,10 @@ static byte     *texP[NUM_TEX];         /* gesperrt, solange gemalt wird */
 
 /* Muster t berechnen. RUECKGABE: FALSE = kein Speicher */
 static Boolean
+/* Muster fuer Brett, Rinde, Gras und Maserung werden einmal aus den
+ * Quellbildern berechnet und als Bloecke behalten. TX_BARK ist dasselbe
+ * Holzbild gedreht und dunkler, TX_PLANK nur die Helligkeit. Fehlt
+ * Speicher, wird das Bild spaeter nachgeholt (sMissed). */
 MakeTexture(word t)
 {
     optr  src = (t == TX_GRASS) ? @TexGrass : @TexWood;
@@ -90,6 +94,9 @@ TexInit(void)
 
 /* Zeile y von l bis r-1 mit Muster t fuellen, das um ox, oy verschoben ist */
 static void
+/* Eine Zeile mit sich wiederholendem Muster fuellen, mit Verschiebung
+ * ox/oy, damit das Muster am Brett klebt und nicht am Teilstueck. Ohne die
+ * Verschiebung wuerde die Maserung bei jedem Teilbild springen. */
 TexSpan(word t, sword y, sword l, sword r, word ox, word oy)
 {
     const byte *row;
@@ -147,6 +154,9 @@ PaintHill(const Hill *h, word tex, byte col)
 }
 
 static void
+/* Landschaft von hinten nach vorn: Himmel mit Verlauf und Rasterung, Sonne
+ * und Wolken, ferne Huegel, Tannen, Graswiese mit Blumen. Was ausserhalb
+ * des Stuecks liegt, schneiden die Malfunktionen ab. */
 PaintLandscape(void)
 {
     static const byte bayer[4] = { 2, 9, 5, 13 };
@@ -297,6 +307,9 @@ PaintHoles(void)
 
 /* Schrauben und was um die Loecher herum leuchtet (holeMark) */
 static void
+/* Schrauben und Leuchtmarkierungen je Loch nach holeShown. Der Ring um
+ * freie und Tipp-Loecher waechst mit dem Puls; die Tastaturauswahl ist ein
+ * Eckrahmen, damit sie sich von den Ringen unterscheidet. */
 PaintScrews(void)
 {
     word  b;
@@ -423,6 +436,10 @@ PaintBubble(void)
 }
 
 static void
+/* Alles Bewegliche in fester Schichtfolge: Loecher, Holzwurm, Hoelzer,
+ * Schrauben, Staub, sitzender Specht und Blase, fliegende Schrauben mit
+ * Schatten, fliegender Specht, Sterne, Schmetterling, Konfetti. Diese
+ * Reihenfolge ist die sichtbare Tiefe des Spiels. */
 PaintThings(void)
 {
     const Plank  *p;
@@ -480,6 +497,10 @@ static Boolean sMissed;         /* kein Speicher: etwas blieb ungemalt */
  * Punkten. Fehlt gerade der Speicher (etwa beim Programmstart), wird es
  * in sMissed vermerkt und beim naechsten Tick nachgeholt. */
 static void
+/* Ein Rechteck im Speicher zusammensetzen und am Stueck zeigen, in
+ * Streifen von hoechstens CANVAS_MAX Punkten. Im 16-Farben-Betrieb wird auf
+ * ganze Bytes gerundet. Mitten im Brett wird die Landschaft uebersprungen,
+ * weil man sie dort nicht sieht. */
 Compose(sword l, sword t, sword r, sword b)
 {
     sword y;
@@ -526,6 +547,9 @@ Compose(sword l, sword t, sword r, sword b)
  * darunter, links und rechts von ihnen liegt. n = ab diesem Rechteck
  * pruefen; ruft sich fuer die Teile selbst auf. */
 static void
+/* Knoepfe und Tafel aussparen, die GEOS direkt zeichnet: Das Rechteck wird
+ * rekursiv in die Teile um jedes ausgesparte Rechteck zerlegt. So wird nie
+ * ueber Schrift gemalt. */
 ComposeAround(sword l, sword t, sword r, sword b, word n)
 {
     const Box *x;
@@ -562,6 +586,10 @@ static word sDirtyN;
  *              erscheint ein Holz immer auf einmal und nicht in Teilen.
  ***********************************************************************/
 static void
+/* Geaenderte Rechtecke sammeln und nahe beieinander liegende vereinigen,
+ * wenn das gemeinsame nicht viel groesser ist als beide einzeln. Das spart
+ * Malaufrufe und laesst ein Holz am Stueck erscheinen; die Schwelle ist ein
+ * Erfahrungswert ohne dokumentierte Herkunft. */
 Dirty(const Box *n)
 {
     Box   a = *n, u, *d;
@@ -613,6 +641,10 @@ Track(Shown *s, Boolean on, const Box *b)
 
 /* Alles durchgehen, was sich bewegt */
 static void
+/* Bei allem Beweglichen neuen und zuletzt gezeichneten Stand vergleichen
+ * und alte und neue Stelle an Dirty melden. Hoelzer ueber Ort und Winkel,
+ * Loecher ueber ihre Markierung, der Specht ueber Merker. Was sich nicht
+ * geaendert hat, kostet kein Neuzeichnen. */
 CheckThings(void)
 {
     Plank  *p;
@@ -710,6 +742,10 @@ CheckThings(void)
  * VERAENDERT:  sFull, sPanelNew, sHudDirty (danach 0)
  ***********************************************************************/
 static void
+/* Ein Bild auf den Schirm: Aenderungen sammeln, Rechtecke zusammensetzen,
+ * Sprechblasen-Schrift, Leiste und Tafel darueber. sFull erzwingt alles
+ * neu. Die Merker werden erst am Ende geloescht, damit nichts verloren
+ * geht, wenn Speicher fehlte. */
 DrawChanges(void)
 {
     word i;

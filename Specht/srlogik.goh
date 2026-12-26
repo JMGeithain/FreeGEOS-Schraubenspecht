@@ -33,6 +33,9 @@
 
 /* Darf der Spieler gerade etwas tun? */
 static Boolean
+/* CanPlay buendelt die Eingabesperren: kein Spiel auf der Titeltafel, keine
+ * Zuege bei offener Tafel und keine, waehrend ein Zug zurueckgleitet.
+ * Knoepfe und Tasten fragen hier, statt die Bedingungen zu wiederholen. */
 CanPlay(void)
 {
     return sMode == M_GAME && !sPanel && !sBackT;
@@ -48,6 +51,9 @@ ParMoves(void)
 /* Letztes Brett, das schon gespielt werden darf: zwei ueber das erste
  * ungeloeste hinaus */
 static word
+/* Freigeschaltet ist das erste ungeloeste Brett und die zwei danach. So
+ * kann man ein schweres Brett ueberspringen, aber nicht gleich ans Ende
+ * springen. Grundlage sind die Sterne aus sSave. */
 LastOpen(void)
 {
     word i;
@@ -81,6 +87,10 @@ SetMsg(optr text, word num, Boolean loud)
 }
 
 static void
+/* Tafel wechseln und die alte Flaeche zum Neuzeichnen vormerken, damit
+ * darunter wieder Wald und Brett erscheinen. Die Lage wird auf ein
+ * 8-Punkte-Raster gerundet, weil Compose im 16-Farben-Betrieb nur ganze
+ * Bytes zeichnen kann. */
 SetPanel(byte kind)
 {
     static const word size[4][2] = {
@@ -113,6 +123,10 @@ SetPanel(byte kind)
  * AUFGERUFEN:  TakeSize und wenn sich die Farben aendern
  ***********************************************************************/
 static void
+/* Layout teilt das Fenster ein: groesster passender Massstab, Brett links,
+ * Baum mit Specht und Knoepfen rechts, Landschaft drumherum. Bewegliches
+ * springt dabei ans Ziel statt zu fliegen. Die Blumen werden mit festem
+ * Zufallsstart verteilt, damit sie bei jedem Fensterwechsel gleich stehen. */
 Layout(void)
 {
     static const byte scales[4] = { 8, 11, 14, 18 };
@@ -234,6 +248,9 @@ Deselect(void)
 
 /* Brett n von vorn beginnen */
 static void
+/* Ein Brett frisch auflegen: Beschreibung und Loesung laden, Verlauf,
+ * Auswahl, Tipp und Hilfen loeschen, Fluege und Markierungen
+ * zuruecksetzen. sFull erzwingt ein komplett neues Bild. */
 StartLevel(word n)
 {
     const byte *d;
@@ -284,6 +301,10 @@ Greeting(void)
 
 /* Lage aller Hoelzer nach s */
 static void
+/* Gesichert wird nur, was zum Zuruecknehmen noetig ist: ob ein Holz da ist,
+ * wo es liegt, wie es gedreht ist und welche Schrauben es halten.
+ * Geschwindigkeit braucht es nicht, weil das Zurueckgleiten eine eigene
+ * Bewegung ist. */
 KeepPlanks(PlankState *s)
 {
     word i;
@@ -301,6 +322,10 @@ KeepPlanks(PlankState *s)
 
 /* Schraube von a nach b: Verlauf, Physik, Flug */
 static void
+/* Ein vollstaendiger Zug: erst die Lage vor dem Zug in den Verlauf, dann
+ * die Physik sofort umstellen und die Schraube auf dem Bild
+ * hinterherfliegen lassen. Ist der Verlauf voll, faellt der aelteste
+ * Eintrag weg. */
 DoMove(word a, word b)
 {
     Hist   *h;
@@ -357,6 +382,10 @@ PickUp(word b)
  *              unten wieder herauf.
  ***********************************************************************/
 static void
+/* Zuruecknehmen ohne Physik rueckwaerts: Die Schraube fliegt zurueck, die
+ * Hoelzer gleiten in StepBack an ihre gesicherte Lage, gefallene kommen
+ * von unten herauf. Waehrenddessen ist das Spiel gesperrt (sBackT);
+ * sRewind erlaubt dem Tipp mehrere Zuege am Stueck. */
 TakeBack(void)
 {
     Hist  *h;
@@ -444,6 +473,9 @@ StepBack(void)
 
 /* Schrauben als Bitmaske */
 static dword
+/* Die Schraubenlage als Bitmaske, ein Bit je Brettloch. Damit laesst sich
+ * eine Lage mit einem Vergleich wiedererkennen, was FindPath fuer den Tipp
+ * braucht; mehr als 32 Loecher gibt es nicht (MAX_HOLES). */
 ScrewMask(void)
 {
     dword m = 0;
@@ -456,6 +488,10 @@ ScrewMask(void)
 /* An welcher Stelle der Loesung stehen genau diese Schrauben und noch so
  * viele Hoelzer? RUECKGABE: Nummer des naechsten Zuges, NO_HOLE = nirgends */
 static word
+/* Die gespeicherte Loesung von der Anfangsstellung nachspielen und die
+ * Stelle suchen, an der Schraubenlage und Zahl der uebrigen Hoelzer mit
+ * der jetzigen Lage uebereinstimmen, so weit vorn wie moeglich. Verglichen
+ * wird nur die Schraubenlage, nicht die genaue Lage der Hoelzer. */
 FindPath(dword mask, word left)
 {
     dword m = 0;
@@ -480,6 +516,9 @@ FindPath(dword mask, word left)
 
 /* Wie viele Zuege zurueck, bis der Weg der Loesung wieder erreicht ist? */
 static word
+/* Rueckwaerts im Verlauf die erste Lage suchen, die wieder auf dem
+ * Loesungsweg liegt, und zaehlen, wie viele Zuege zurueckzunehmen sind.
+ * Findet sich keine, ist es der ganze Verlauf. */
 WayBack(void)
 {
     dword m = ScrewMask();
@@ -500,6 +539,10 @@ WayBack(void)
 }
 
 static void
+/* Drei Stufen: Liegt die Lage auf dem Loesungsweg, leuchtet der naechste
+ * Zug. Daneben sagt der Specht erst nur, wie viele Zuege zurueck es
+ * weitergeht; erst beim zweiten Fragen nimmt er sie zurueck. Jeder Tipp
+ * kostet den dritten Stern. */
 TryTip(void)
 {
     word n;
@@ -568,6 +611,9 @@ ShowSolution(void)
 }
 
 static void
+/* Die Vorfuehrung benutzt denselben Weg wie der Tipp, fuehrt die Zuege aber
+ * selbst aus: aufnehmen, warten, setzen, bis alles ruhig ist. Ein Klick
+ * bricht sie ab; Sterne gibt es dafuer nicht. */
 StepShow(void)
 {
     word n;
@@ -608,6 +654,9 @@ Refuse(optr why)
 }
 
 static void
+/* Die ganze Zuglogik an einem Loch: aufnehmen, wieder hineindrehen, in ein
+ * freies Loch setzen oder erklaeren, warum es nicht geht. Bohrloch,
+ * Holzwurm und Vorfuehrung sind Sonderfaelle davor. */
 PressHole(word b)
 {
     word k;
@@ -753,6 +802,9 @@ PointAt(sword x, sword y)
 }
 
 static void
+/* Ein Klick bedeutet in fester Reihenfolge: Tafel, Knoepfe, Specht, Loch.
+ * Ein Knopf wirkt erst beim Loslassen auf demselben Knopf, eine Schraube
+ * kann man dagegen gleich weiterziehen. */
 ClickAt(sword x, sword y)
 {
     word i;
@@ -819,6 +871,9 @@ ReleaseAt(sword x, sword y)
 
 /* Auswahl mit den Pfeiltasten: das naechste Loch in Richtung dx, dy */
 static void
+/* Pfeiltasten waehlen das naechste Loch in der Richtung: Kandidaten muessen
+ * voraus liegen und nicht zu weit daneben, bewertet wird Voraus plus
+ * doppeltes Daneben. Auf der Brettauswahl sind die Pfeile ein Raster. */
 MoveCursor(sword dx, sword dy)
 {
     word  i, best = NO_HOLE;
@@ -860,6 +915,9 @@ MoveCursor(sword dx, sword dy)
  ***********************************************************************/
 
 static void
+/* Sterne: einer fuer geschafft, zwei fuer nicht viel laenger als die
+ * Vorgabe, drei nur ohne Tipp und Bohren und hoechstens zwei Zuege darueber.
+ * Gespeichert wird nur, wenn es besser ist als bisher. */
 Win(void)
 {
     sMode = M_OVER;
@@ -906,6 +964,10 @@ StepWin(void)
  * AUFGERUFEN:  MSG_SRF_TICK
  ***********************************************************************/
 static void
+/* Der Herzschlag: Physik oder Zurueckgleiten, Fluege, Siegpruefung,
+ * Vorfuehrung, Leuchtmarkierungen, Umgebung. Die Festgefahren-Pruefung
+ * laeuft nur, wenn gerade alles zur Ruhe kam, weil Blocker fuer alle
+ * Loecher sonst jeden Schritt kosten wuerde. */
 Step(void)
 {
     word    i;

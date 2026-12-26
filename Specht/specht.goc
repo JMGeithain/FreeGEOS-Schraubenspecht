@@ -61,6 +61,11 @@
 #define MAX_H       1880
 
 /* Zeit: ein Schritt dauert 2 Ticks der GEOS-Uhr (60 je Sekunde) */
+/* Zeitmodell: STEP_TICKS GEOS-Ticks (60 je Sekunde) sind ein Spielschritt,
+ * also 30 Schritte je Sekunde. Alle Zeiten im Programm (Flug, Blinzeln,
+ * Sprechblasen) zaehlen solche Schritte. MAX_CATCHUP begrenzt, wie viele
+ * Schritte ein langsamer Rechner nach einem langen Bild nachholt; darueber
+ * laeuft das Spiel lieber langsamer, als dass Eingaben warten. */
 #define STEP_TICKS  2
 #define MAX_CATCHUP 5           /* langsamer Rechner: so viele Schritte je
                                  * Bild nachholen, darueber laeuft es langsamer */
@@ -115,6 +120,10 @@
 #define CR_FAR      15
 
 /* Was an einem Loch zu sehen ist: Bits in holeMark und holeShown */
+/* holeMark beschreibt, was der Spieler an einem Loch sehen soll, holeShown
+ * dasselbe fuer das zuletzt gezeichnete Bild (CheckThings). Nur bei einem
+ * Unterschied wird neu gezeichnet. Die Bits ab MK_PULSE sind die Groesse
+ * des pulsierenden Rings (0 bis 3), kein Schalter. */
 #define MK_SCREW    1           /* eine Schraube steckt darin */
 #define MK_FREE     2           /* dorthin passt die aufgenommene */
 #define MK_TIP      4           /* dorthin zeigt der Tipp */
@@ -149,6 +158,11 @@
  ***********************************************************************/
 
 /* Prozess: Start, Ende, Klaenge */
+/* Drei Klassen genuegen: Der Prozess besitzt die Klaenge und sichert die
+ * Einstellungen, der Inhalt meldet Fenstergroessen und Tastatur, das
+ * Spielfeld bekommt Menue- und Zeitgebernachrichten. Die Logik steht in
+ * den .goh-Dateien; die Methoden unten uebersetzen nur zwischen
+ * GEOS-Nachrichten und den Funktionen dort. */
 @class SRProcessClass, GenProcessClass;
     @message void MSG_SRP_SOUND(word snd);  /* Klang SND_... spielen */
 @endc;
@@ -445,6 +459,10 @@
 #define PIX(v)      ((sword) ((v) >> 4))    /* 1/16 -> Punkte */
 
 /* Massstab: szi = 0 .. 3 waehlt die Bilder, sz ist er in Achteln */
+/* Massstab: szi waehlt eine der vier Bildgroessen, sz ist derselbe Massstab
+ * in Achteln fuer Z(). Alle festen Masse sind fuer den kleinsten Massstab
+ * (sz = 8) angegeben und werden mit Z() umgerechnet; SPR_W und Verwandte
+ * holen Breite, Hoehe und Bezugspunkt eines Bildes in dieser Groesse. */
 static word    szi;
 static sword   sz = 8;
 static FontID  sFont = FID_BERKELEY;    /* Systemschrift, siehe Font() */
@@ -488,6 +506,10 @@ typedef struct {
     byte    level;              /* zuletzt gespieltes Brett, ab 0 */
     byte    stars[NUM_LEVELS];  /* 0 = noch nicht geschafft, sonst 1 .. 3 */
 } Save;
+/* Der einzige dauerhafte Spielstand: zuletzt gespieltes Brett und Sterne je
+ * Brett, als Datenblock in der GEOS.INI. SAVE_VERSION schuetzt vor einem
+ * alten, anders aufgebauten Block: Passt die Version nicht, faengt das
+ * Programm lieber von vorn an. */
 static Save    sSave;
 
 /* ---------- Bewegliche Dinge ---------- */
@@ -520,6 +542,10 @@ typedef struct {
     sword   sx, sy, sz;         /* Anfang */
     Shown   shown;
 } Flight;
+/* flights[FL_HELD] ist die aufgenommene Schraube ueber ihrem Loch, die
+ * anderen fliegen zu einem Zielloch. Fuer die Physik steckt eine Schraube
+ * schon im neuen Loch, sobald der Zug gilt (DoMove), auch wenn sie auf dem
+ * Bild noch unterwegs ist; holeAir merkt sich diese Zwischenzeit. */
 static Flight  flights[NUM_FLIGHTS];
 
 /* Der Specht */
@@ -625,6 +651,10 @@ static Puff    puffs[NUM_PUFFS];
 
 /* ---------- Ablauf ---------- */
 
+/* Der Ablaufzustand: sMode (Titel, Spiel, geschafft), sLevel und sMoves,
+ * sSel fuer die aufgenommene Schraube (Loch plus 1, damit 0 "keine" heisst).
+ * sHelped und sShow entscheiden ueber die Sterne, sIdle zaehlt die Schritte
+ * ohne Eingabe, bis der Specht einschlaeft. */
 static byte    sMode = M_TITLE;
 static word    sClock;                      /* Schritte seit dem Start */
 static word    sEndT;                       /* Schritte seit dem Sieg */
@@ -656,6 +686,11 @@ typedef struct {
     byte    from, to;
     PlankState pl[MAX_PLANKS];
 } Hist;
+/* Der Verlauf fuer das Zuruecknehmen liegt in einem auslagerbaren
+ * Speicherblock: NUM_HIST Eintraege mit der Lage aller Hoelzer sind zu
+ * gross fuer das Datensegment. Darum wird sHistMem bei jedem Zugriff kurz
+ * gesperrt und gleich wieder freigegeben; ein Zeiger darauf gilt nie ueber
+ * einen Aufruf hinaus. */
 static MemHandle sHistMem;
 static word    sHistN;
 static Hist    sBack;                       /* dieser wird gerade zurueckgenommen */
@@ -734,6 +769,10 @@ static void    Drilled(void);
  * Rechnern keine Nachrichten. Hat das Zeichnen schon einen Teil der Zeit
  * verbraucht, kommt der naechste Tick entsprechend frueher. */
 static void
+/* ArmTimer bestellt genau einen Tick und wird am Ende von MSG_SRF_TICK neu
+ * gestellt. Ein frei laufender Zeitgeber wuerde auf langsamen Rechnern
+ * Nachrichten stauen. sTimerOn verhindert doppelte Bestellungen, etwa wenn
+ * das Fenster zwischendurch aufgeht. */
 ArmTimer(void)
 {
     if (!sTimerOn && sOpen) {
@@ -766,6 +805,10 @@ StopTimer(void)
  * AUFGERUFEN:  System beim Programmstart
  * PARAMETER:   attachFlags, launchBlock, extraState (nicht benutzt)
  ***********************************************************************/
+/* Start in fester Reihenfolge: Texte sperren, Einstellungen lesen,
+ * Bildschirm kennen, Brett auflegen, Fenster oeffnen. So sieht der Spieler
+ * nie ein halb eingerichtetes Bild. Hinter der Titeltafel liegt schon das
+ * zuletzt gespielte Brett; der Titel ist nur eine Tafel darueber. */
 @method SRProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
 {
     DisplayScheme ds;
@@ -919,6 +962,10 @@ FieldInvalid(void)
 }
 
 /* GEOS will einen Teil des Spielfelds neu gezeichnet haben */
+/* Hier verlangt GEOS ein Stueck des Fensters neu, etwa nach dem Aufdecken;
+ * gezeichnet wird nur die mitgegebene Maske. Der Normalbetrieb laeuft
+ * ueber DrawChanges() im Tick. Beide Wege benutzen dieselben
+ * Malfunktionen und muessen dasselbe Bild ergeben. */
 @method SRFieldClass, MSG_VIS_DRAW
 {
     Rectangle mb;
@@ -947,6 +994,10 @@ FieldInvalid(void)
  *              weiterrechnen und das Geaenderte zeichnen.
  * AUFGERUFEN:  Zeitgeber, siehe ArmTimer
  ***********************************************************************/
+/* Der Tick rechnet aus der vergangenen Zeit die faelligen Spielschritte,
+ * statt einen Schritt je Nachricht zu machen. So bleibt die
+ * Geschwindigkeit gleich, auch wenn ein Bild laenger dauert; hoechstens
+ * MAX_CATCHUP Schritte werden nachgeholt. */
 @method SRFieldClass, MSG_SRF_TICK
 {
     dword now = TimerGetCount();
@@ -1016,6 +1067,10 @@ PressCursor(void)
 
 /* Taste aus MSG_META_KBD_CHAR. RUECKGABE: TRUE = verbraucht.
  * character: oberes Byte Zeichensatz (CS_CONTROL = Steuertaste) */
+/* Pfeiltasten duerfen sich wiederholen (gedrueckt halten wandert durch die
+ * Loecher), andere Tasten gelten nur beim ersten Druck. Was hier nicht
+ * verbraucht wird (FALSE), geht an die Oberklasse und die Menuekuerzel;
+ * Alt- und Strg-Kombinationen kommen gar nicht erst hier an. */
 @method SRFieldClass, MSG_SRF_KEY
 {
     byte    c = (byte) character;

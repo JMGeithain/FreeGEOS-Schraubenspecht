@@ -36,6 +36,11 @@
 #define MAX_PH      8           /* Loecher je Holz */
 #define NO_HOLE     0xff
 
+/* Die Zahlen hier sind das Spielgefuehl: Schraubenradius, Genauigkeit der
+ * Lochlage, Schwerkraft und Reibung. Ihre Herkunft steht nicht im Code; es
+ * sind Erfahrungswerte. Wer sie aendert, muss die Bretter neu loesen
+ * (tools/loese_neu.sh), weil die gespeicherten Loesungen von genau dieser
+ * Physik abhaengen. */
 #define SHAFT       U16(6)      /* Radius des Schraubenschafts */
 #define ALIGN_TOL   U16(4)      /* so genau muessen Loecher uebereinander
                                  * liegen, damit die Schraube passt */
@@ -108,6 +113,10 @@ static const sword sinTab[66] = {
 
 /* Sinus, a: 65536 = eine Umdrehung */
 static sword
+/* Sinus ohne Gleitkomma: Tabelle einer Viertelumdrehung in 64 Stufen, Rest
+ * ist Spiegeln und Zwischenrechnen. Das ist auf jedem Rechner bitgenau
+ * gleich, was fuer die Loesungen wichtig ist: tools/level.c loest die
+ * Bretter mit genau dieser Rechnung auf dem PC. */
 Sin(word a)
 {
     word  q = a & 0x7fff, i;
@@ -144,6 +153,10 @@ Root(dword v)
 #define PX16(v)     ((sword) ((v) >> 8))    /* 1/4096 -> 1/16 */
 
 static void
+/* cs und sn sind Kosinus und Sinus des Holzwinkels, nur neu gerechnet,
+ * wenn sich der Winkel aendert, weil ToWorld und ToLocal sie fuer jeden
+ * Punkt brauchen. Der Winkel selbst steht feiner in ang (2^24 je
+ * Umdrehung); fuer cs/sn genuegt das obere Wort. */
 Turned(Plank *p)
 {
     word a = (word) (p->ang >> 8);
@@ -175,6 +188,11 @@ ToLocal(const Plank *p, sword wx, sword wy, Pt *o)
  * RUECKGABE:   Tiefe in 1/16, 0 oder weniger = beruehrt sich nicht
  ***********************************************************************/
 static sword
+/* Die einzige Beruehrungsrechnung: Wie tief steckt ein Kreis
+ * (Schraubenschaft) in einem Stab? Neben der Strecke zaehlt der seitliche
+ * Abstand, jenseits der Enden der Abstand zum runden Ende. n zeigt immer
+ * dorthin, wohin das Holz weichen muss. Beim Ring (ri) ist es umgekehrt:
+ * Der Kreis im Loch wird nach innen gedrueckt. */
 Touch(const Plank *p, const Stroke *s, sword lx, sword ly, sword rad, Pt *n)
 {
     sword rx = lx - s->ax, ry = ly - s->ay, reach = s->r + rad;
@@ -219,6 +237,10 @@ Touch(const Plank *p, const Stroke *s, sword lx, sword ly, sword rad, Pt *n)
 
 /* Schwerpunkt so legen, dass Holzloch h genau auf der Schraube b sitzt */
 static void
+/* HangOn setzt den Schwerpunkt so, dass Holzloch h genau auf Schraube b
+ * sitzt. Ein pendelndes Holz wird nach jedem Winkelschritt damit wieder an
+ * seine Schraube geheftet, statt den Ort frei mitzurechnen; so loest es
+ * sich nie von ihr. */
 HangOn(Plank *p, word h, word b)
 {
     p->x = ((sdword) (wd.hole[b].x - DOT14(p->hole[h].x, p->cs, -p->hole[h].y, p->sn))) << 8;
@@ -234,6 +256,12 @@ Clamp(sdword v, sdword m)
 /* Alle Schrauben, an die das Holz stoesst: abprallen und herausschieben.
  * h = Holzloch, um das es pendelt, oder NO_HOLE im freien Fall */
 static void
+/* Bounce prueft nach jedem Teilschritt alle Schrauben, die das Holz
+ * erreichen kann (bound ist der grobe Vorfilter). Pendelnd kann es nur am
+ * Winkel zurueckfedern oder stehen bleiben; frei fallend bekommt es einen
+ * Stoss, dessen Drehanteil vom Hebelarm lev und der Traegheit k2 abhaengt.
+ * Die Schwellen 1700 und 3000 trennen Anlehnen, Abprallen und hoerbares
+ * Anstossen (knock); es sind abgestimmte Erfahrungswerte. */
 Bounce(Plank *p, word idx, word h)
 {
     word   i, k, s;
@@ -293,6 +321,11 @@ Bounce(Plank *p, word idx, word h)
 
 /* Ein Teilschritt fuer ein Holz */
 static void
+/* Ein Teilschritt, zwei Arten: An einer Schraube ist das Holz ein Pendel,
+ * Schwerkraft wirkt als Drehmoment, Luft- und Schraubenreibung bringen es
+ * zur Ruhe. Ohne Schraube faellt es frei mit begrenzter Geschwindigkeit,
+ * damit es in einem Teilschritt keine Schraube ueberspringen kann, ohne
+ * Bounce zu bemerken. */
 MovePlank(Plank *p, word idx)
 {
     word   h;
@@ -334,6 +367,10 @@ MovePlank(Plank *p, word idx)
 /* Ein Schritt (1/30 Sekunde) fuer alles.
  * RUECKGABE: TRUE = es bewegt sich noch etwas */
 static Boolean
+/* SUBSTEPS Teilschritte je Spielschritt halten Stosse stabil, ohne dass
+ * das Spiel schneller laufen muss. Ein Holz schlaeft ein (still), wenn es
+ * sich STILL_STEPS Schritte lang kaum bewegt hat; schlafende und
+ * festgeschraubte Hoelzer kosten dann keine Rechenzeit. */
 PhysStep(void)
 {
     Plank  *p;
@@ -379,6 +416,9 @@ IsCalm(void)
 
 /* Loch des Holzes p, das ueber dem Brettloch b liegt, oder NO_HOLE */
 static word
+/* Liegt ein Loch des Holzes ueber Brettloch b, mit ALIGN_TOL Spielraum?
+ * Das ist die Regel "eine Schraube passt, wo ein Holzloch genau darueber
+ * liegt"; ohne diese Ausnahme versperrte jedes Holz sein eigenes Loch. */
 HoleOver(const Plank *p, word b)
 {
     Pt    l;
@@ -402,6 +442,11 @@ HoleOver(const Plank *p, word b)
  *              oder MAX_PLANKS: belegt oder noch nicht gebohrt
  ***********************************************************************/
 static word
+/* Die zentrale Regelpruefung fuer einen Zug: Belegt oder noch nicht
+ * gebohrt ist sofort Schluss. Sonst darf kein Holz ueber dem Loch liegen,
+ * ausser sein eigenes Loch liegt darueber. Geprueft wird mit etwas
+ * kleinerem Radius (SHAFT - 16), damit knappe Kanten nicht versperren.
+ * Der Rueckgabewert nennt das versperrende Holz. */
 Blocker(word b)
 {
     const Plank *p;
@@ -429,6 +474,10 @@ Blocker(word b)
 /* Hoelzer aufwecken; eins, das nur noch an einer Schraube haengt, genau
  * auf sie setzen */
 static void
+/* Nach jedem Schraubenwechsel wachen alle Hoelzer auf: Auch ein
+ * unberuehrtes koennte durch ein fallendes Nachbarholz seine Lage aendern
+ * muessen, und ein schlafendes Pendel wird erst wieder genau auf seine
+ * Schraube gesetzt. */
 WakeAll(void)
 {
     Plank *p;
@@ -446,6 +495,10 @@ WakeAll(void)
 
 /* Schraube aus Loch a nach b. Vorher mit Blocker pruefen! */
 static void
+/* Der eigentliche Zug in der Physik: Schraube von a nach b, alle Hoelzer
+ * neu zuordnen. Erst den neuen Halt eintragen und das Holz anhalten, dann
+ * den alten loeschen, damit ein Holz nie kurzzeitig als frei gilt. Danach
+ * wachen alle auf und pendeln oder fallen weiter. */
 MoveScrew(word a, word b)
 {
     Plank *p;
@@ -498,6 +551,11 @@ PlanksLeft(void)
  * RUECKGABE:   Zeiger hinter das letzte Byte (dort steht die Loesung)
  ***********************************************************************/
 static const byte *
+/* Die kompakte Brettbeschreibung lesen: Punkte einmal, dann Loecher,
+ * Schrauben und Hoelzer als Nummern dieser Punkte. Daraus werden Staebe
+ * mit Richtung und Laenge, der Umkreis bound als Vorfilter und die
+ * Anfangszuordnung der Schrauben. Rueckgabe ist der Zeiger auf die Loesung
+ * hinter dem Brett. */
 LoadLevel(const byte *d)
 {
     Pt      pt[MAX_HOLES + 24];

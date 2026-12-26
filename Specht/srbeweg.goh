@@ -14,6 +14,9 @@
 /* Zufallszahl 0 .. n-1 */
 static dword sSeed;
 static word
+/* Eigener Zufall statt der Bibliothek: ein einfacher linearer Generator,
+ * dessen Folge auf jedem Rechner gleich ist. Gebraucht nur fuer Verzierung
+ * und Streuung; der Startwert kommt beim Programmstart aus der Uhr. */
 Rnd(word n)
 {
     sSeed = sSeed * 1103515245L + 12345;
@@ -22,6 +25,10 @@ Rnd(word n)
 
 /* Verlauf t / dur von 0 bis 256, mit sanftem Anfang und Ende */
 static sword
+/* Ease macht aus gleichfoermiger Zeit eine Bewegung mit sanftem Anfang und
+ * Ende (Kosinusform), Rueckgabe 0 bis 256; MIX mischt damit zwei Orte.
+ * Fliegende Schrauben, Specht und Zurueckgleiten benutzen denselben
+ * Verlauf. */
 Ease(sword t, sword dur)
 {
     if (t >= dur) return 256;
@@ -35,6 +42,10 @@ Ease(sword t, sword dur)
 
 /* Ein Stern bei x, y (Bildpunkte) */
 static void
+/* Sterne, Konfetti und Staub sind feste Felder mit Ringzeiger: Neue
+ * Teilchen ueberschreiben die aeltesten, statt Speicher zu fordern. Ein
+ * Effekt kann so nie fehlschlagen, hoechstens verschwinden alte Teilchen
+ * frueher. */
 Sparkle(sword x, sword y)
 {
     static word next;
@@ -85,6 +96,10 @@ Dust(sword x, sword y)
 }
 
 static void
+/* Alle Teilchen einen Schritt: Sterne sinken und schrumpfen, Konfetti
+ * faellt langsamer als Holzspaene und wird gebremst, Staub steigt und
+ * loescht sich nach festen Schritten. Die Zahlen sind Anschauungswerte
+ * ohne Herkunft im Code. */
 StepBits(void)
 {
     Star *s;
@@ -121,6 +136,9 @@ StepBits(void)
 
 /* Schraube aus Loch b heben; sie schwebt, bis Launch oder PutBack kommt */
 static void
+/* Die aufgenommene Schraube heben: In der Physik steckt sie noch im Loch,
+ * nur holeAir sagt dem Zeichner, dass sie schwebt. Erst DoMove aendert die
+ * Physik wirklich. */
 Lift(word b)
 {
     Flight *f = &flights[FL_HELD];
@@ -153,6 +171,9 @@ Arrive(Flight *f)
 
 /* Schraube von Punkt x, y, z zum Loch b schicken */
 static void
+/* Eine Schraube sichtbar zu ihrem Loch schicken. Sind alle Flugplaetze
+ * besetzt, landet die aelteste sofort (Arrive), statt den neuen Flug zu
+ * verwerfen. */
 Launch(sword x, sword y, sword z, word b)
 {
     Flight *f;
@@ -169,6 +190,10 @@ Launch(sword x, sword y, sword z, word b)
 }
 
 static void
+/* Schwebende und fliegende Schrauben: Die aufgenommene steigt und wippt,
+ * fliegende folgen einer Ease-Bahn mit Hoehenbogen und drehen sich. sFocus
+ * folgt dem Flug, damit der Specht hinterherschaut. Angekommene drehen
+ * sich im Loch noch kurz weiter (holeSpin). */
 StepFlights(void)
 {
     Flight *f = &flights[FL_HELD];
@@ -255,6 +280,10 @@ SetBird(byte pic, sword x, sword y)
 }
 
 static void
+/* Der Specht als Zustandsmaschine: sitzen, zum Brett fliegen, bohren,
+ * zurueck. Beim Sitzen schaut er zum sFocus, blinzelt in festen Abstaenden
+ * und zeigt seine Stimmung; beim Sprechen bewegt sich der Schnabel im Takt
+ * der Restzeit. Nach 40 Bohrschritten meldet Drilled das fertige Loch. */
 StepBird(void)
 {
     static const byte hop[10] = { 3, 6, 8, 9, 9, 8, 6, 3, 0, 0 };
@@ -348,6 +377,9 @@ WormAway(void)
 }
 
 static void
+/* Der Holzwurm ist Verzierung mit Regeln: nur bei Ruhe, nur in ein freies
+ * Loch, und weg, sobald dort eine Schraube landet oder es unruhig wird.
+ * Seine Bildfolge und Zeiten sind Anschauungswerte. */
 StepWorm(void)
 {
     byte pic = 0;
@@ -390,6 +422,10 @@ StepWorm(void)
 }
 
 static void
+/* Schmetterling und Wolken nur mit Option: Der Schmetterling fliegt mit
+ * zwei ueberlagerten Sinuswellen quer durchs Fenster, Wolken bewegen sich
+ * nur jeden achten Schritt und abwechselnd, damit sie kaum Neuzeichnen
+ * kosten. */
 StepGuests(void)
 {
     static const byte wings[4] = { 0, 1, 2, 1 };

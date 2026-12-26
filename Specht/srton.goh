@@ -64,6 +64,9 @@ static word      sSndLast = NUM_SND;        /* zuletzt gespielt */
 
 /* Klaenge anmelden (Prozess-Thread, beim Start) */
 static void
+/* Klaenge beim Start anmelden, beim Ende freigeben, im Prozess-Thread.
+ * Fehlt einer (NullHandle), bleibt es dort stumm. Gespielt wird immer nur
+ * einer; ein neuer bricht den vorigen ab. */
 SoundInit(void)
 {
     word i;

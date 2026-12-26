@@ -43,6 +43,9 @@ static word      cvW;                   /* Bytes je Zeile */
 
 /* Rechteck l..b fuellen; was ausserhalb liegt, wird abgeschnitten */
 static void
+/* Die Grundoperation: Rechteck auf das Stueck begrenzen und zeilenweise
+ * fuellen. Alle anderen Malformen zerlegen sich in solche Zeilen, damit
+ * das Abschneiden nur an einer Stelle richtig sein muss. */
 FillBox(sword l, sword t, sword r, sword b, byte col)
 {
     byte *d;
@@ -68,6 +71,10 @@ static byte toneTab[2][256];
 #define TONE_GLOW   1
 
 static void
+/* Schatten und Leuchten als Tabellen ueber alle 256 Farben: Abdunkeln senkt
+ * die Helligkeit in derselben Reihe, Leuchten ersetzt durch ein Gelb
+ * gleicher Helligkeit. Darum kann ToneSpan ein fertiges Stueck
+ * nachtraeglich schattieren. */
 InitTones(void)
 {
     word c, v;
@@ -157,6 +164,9 @@ ToneRing(sword x, sword y, sword r, sword q, word tone)
  *              x   wo die Zeile beginnt, ab der linken Kante des Stuecks
  ***********************************************************************/
 static void
+/* Eine Bildzeile aus Lauflaengen malen: ueberspringen, eine Farbe
+ * wiederholen oder einzelne Farben kopieren. Transparenz ist einfach ein
+ * ausgelassener Lauf; links und rechts wird abgeschnitten. */
 DrawRuns(const byte *p, byte *d, sword x)
 {
     word  k;
@@ -187,6 +197,10 @@ DrawRuns(const byte *p, byte *d, sword x)
 /* Bild nr so malen, dass sein Bezugspunkt auf x, y liegt. Der Bilderblock
  * wird nur dafuer gesperrt; GEOS darf ihn danach wieder auslagern. */
 static void
+/* Ein Bild so malen, dass sein Bezugspunkt auf x, y liegt; der
+ * Bilderblock wird nur fuer diesen Aufruf gesperrt. Am Anfang jedes Bildes
+ * steht die Lage seiner Zeilen, damit eine Zeile mitten im Bild direkt
+ * gefunden wird. */
 DrawSprite(word nr, sword x, sword y)
 {
     optr        o;
@@ -255,6 +269,9 @@ static const sword fanS[9] = { -16384, -15137, -11585, -6270, 0, 6270, 11585, 15
 
 /* Vieleck beginnen: noch keine Zeile belegt */
 static void
+/* Schraege Hoelzer zeilenweise aufbauen: spanL und spanR merken je Zeile
+ * linken und rechten Rand. SpanStart setzt sie auf unmoegliche Werte,
+ * SpanEdge traegt jede Kante ein und nimmt Minimum und Maximum. */
 SpanStart(sword top, sword bottom)
 {
     sword i;
@@ -308,6 +325,9 @@ SpanEdge(sword x0, sword y0, sword x1, sword y1)
  *              r       halbe Breite in 1/16 Punkt
  ***********************************************************************/
 static void
+/* Ein Stab ist eine Kapsel: Strecke mit runden Enden. Der Umriss wird als
+ * Vieleck aus zwei Halbkreisen zu je acht Schritten aufgebaut und Kante
+ * fuer Kante in die Zeilenraender eingetragen. */
 SpanCapsule(sword x, sword y, sword dx, sword dy, sword c, sword s, sword r)
 {
     sword px, py, lx, ly, fx, fy, x1 = x + dx, y1 = y + dy;
@@ -357,6 +377,9 @@ WoodRow(byte *d, word n, word u, word v)
 
 /* Punkte l .. r-1 der Zeile y malen, die Loecher ab cuts[k] aussparen */
 static void
+/* Eine Zeile eines Holzes malen und die Holzloecher aussparen: links davon
+ * malen, rechts davon weitermachen, rekursiv fuer weitere Loecher. Je nach
+ * inkKind als Schatten, Farbe oder Maserung in Stabrichtung. */
 EmitRow(sword y, sword l, sword r, word k)
 {
     sword w, h;
@@ -463,6 +486,9 @@ Strokes(const Plank *p, sword ox, sword oy, sword inset)
  *              Maserung. Licht kommt von links oben.
  ***********************************************************************/
 static void
+/* Ein Holz in fuenf Lagen: Schatten, dunkler Umriss, dunkle Kante, helle
+ * Kante versetzt nach links oben, Maserung. Jede Lage etwas schmaler;
+ * daraus entsteht die Dicke, ohne ein drehbares Bild zu brauchen. */
 DrawPlank(const Plank *p)
 {
     sword e = Z(1) * 16 + 8;                    /* Dicke einer Kante */
@@ -541,6 +567,9 @@ CanvasOpen(sword l, sword t, sword r, sword b)
  *              COL_16:  ebenso, und zwei Punkte kommen in ein Byte.
  ***********************************************************************/
 static void
+/* Aus den eigenen Farbnummern wird, was der Bildschirm kann: mit eigener
+ * Palette unveraendert, sonst ueber palMap mit Rasterung, bei 16 Farben
+ * zwei Punkte in ein Byte. Erst beim Zeigen faellt diese Entscheidung. */
 CanvasShow(void)
 {
     CanvasHead *h = (CanvasHead *) (cvP - sizeof(CanvasHead));

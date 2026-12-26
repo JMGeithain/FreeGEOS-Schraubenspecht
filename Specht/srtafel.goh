@@ -163,6 +163,9 @@ Bevel(sword l, sword t, sword r, sword b, Boolean raised, word fill)
 }
 
 static void
+/* Die vier Knoepfe sind selbst gezeichnet, verhalten sich aber wie echte:
+ * gedrueckt um einen Punkt verschoben, nicht benutzbar eingraviert. Ob ein
+ * Knopf geht, entscheidet CanButton in der Logik. */
 PaintButton(word n)
 {
     static const optr texts[NUM_BTN] = { @StrZurueck, @StrTipp, @StrBohren, @StrNeu };
@@ -180,6 +183,9 @@ PaintButton(word n)
 
 /* Teile von HUD_... neu zeichnen */
 static void
+/* Die Leiste: links Brettnummer und Mitteilung, rechts Zuege und Vorgabe.
+ * Das Zeichen # im Text wird durch sMsgNum ersetzt, damit die Texte
+ * uebersetzbar bleiben und die Zahl trotzdem im Satz steht. */
 PaintHud(word parts)
 {
     sword x = W - Z(8);
@@ -322,6 +328,9 @@ PanelSprite(word nr, sword x, sword y)
 }
 
 static void
+/* Die drei Tafeln: Titel mit Anleitung, Brettauswahl und Geschafft mit
+ * Sternen, Zugzahl und passendem Satz. Die Sterne erscheinen nacheinander
+ * (sEndT), darum fragt die Tafel bei jedem Zeichnen die Zeit ab. */
 PaintPanel(void)
 {
     const Box *p = &solid[SOLID_PANEL];
