@@ -1,0 +1,26 @@
+SCHRAUBENSPECHT 1.0 FöR FREEGEOS
+================================
+
+Bunte Hîlzer sind auf ein Brett geschraubt. Versetze die Schrauben, bis
+alle heruntergefallen sind. 48 Bretter; Specht und Holzwurm schauen zu.
+
+INSTALLATION
+  SPECHT.GEO in den Ordner WORLD der FreeGEOS-Installation kopieren
+  und im GeoManager "Schraubenspecht" îffnen.
+  SPECHTEC.GEO ist die FehlerprÅf-Version.
+
+BEDIENUNG
+  Klick auf Schraube, dann Loch  versetzen (oder hinÅberziehen)
+  Pfeiltasten, Leertaste         auswÑhlen, nehmen und setzen
+  Z                              Zug zurÅcknehmen
+  H                              Tipp
+  D                              Zusatzloch bohren (einmal je Brett)
+  L                              Lîsung vorfÅhren
+  N, F2                          Brett von vorn
+  B                              Brett auswÑhlen
+  V                              volle Fenstergrî·e ein/aus
+  T                              Tîne ein/aus
+
+GEOS.INI  [Schraubenspecht]  Sterne und Optionen
+
+2026 (c) by Mîllerjaner - Johannes Mîller, Syhra

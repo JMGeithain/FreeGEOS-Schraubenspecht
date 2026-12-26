@@ -1,0 +1,599 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Schraubenspecht 1.0 fuer FreeGEOS
+ *  DATEI:     srmal.goh  -  Bilder im Speicher zusammensetzen
+ *
+ *  Ein Stueck Spielfeld entsteht in einem eigenen Speicherblock, ein Byte
+ *  je Punkt, und kommt dann mit einem einzigen GrDrawBitmap auf den
+ *  Bildschirm. So flackert nichts.
+ *
+ *  Ablauf (siehe Compose in srbild.goh):
+ *      CanvasOpen(l, t, r, b)      Stueck festlegen, Block sperren
+ *      FillBox, DrawSprite ...     hineinmalen, Koordinaten des Fensters
+ *      CanvasShow()                auf den Bildschirm, Block freigeben
+ *
+ *  Farben sind Nummern der eigenen Palette (srsprite.goh): 16 Reihen CR_...
+ *  zu 16 Helligkeiten, COL(Reihe, Helligkeit). Erst CanvasShow macht daraus,
+ *  was der Bildschirm kann (sCol).
+ *
+ *  Schraege Hoelzer malt DrawPlank: Jeder Stab wird als Vieleck in Zeilen
+ *  zerlegt (SpanCapsule), die Loecher werden ausgespart (EmitRow), und die
+ *  Maserung laeuft in Richtung des Stabs mit.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("DrawCode")
+
+#define CANVAS_MAX  44000U      /* groesstes Stueck in Bytes */
+
+#define COL(row, light)     ((row) * 16 + (light))
+
+/* Vor den Punkten liegt der Kopf der Bitmap samt Palette */
+typedef struct {
+    CBitmap cb;
+    word    entries;
+    byte    rgb[768];
+} CanvasHead;
+
+/* Das Stueck, in das gerade gemalt wird */
+static MemHandle sCanvas;               /* CanvasHead und Punkte */
+static byte     *cvP;                   /* erster Punkt */
+static sword     cvL, cvT, cvR, cvB;    /* Rechteck, r/b ausschliesslich */
+static word      cvW;                   /* Bytes je Zeile */
+
+/* Rechteck l..b fuellen; was ausserhalb liegt, wird abgeschnitten */
+static void
+FillBox(sword l, sword t, sword r, sword b, byte col)
+{
+    byte *d;
+    word  n;
+
+    if (l < cvL) l = cvL;
+    if (t < cvT) t = cvT;
+    if (r > cvR) r = cvR;
+    if (b > cvB) b = cvB;
+    if (l >= r || t >= b) return;
+    n = r - l;
+    d = cvP + (word) (t - cvT) * cvW + (word) (l - cvL);
+    for (; t < b; t++, d += cvW) FillPair(d, col * 0x101, n);
+}
+
+/***********************************************************************
+ *              Schatten und Leuchten
+ ***********************************************************************/
+
+/* Je Farbe: wie sieht sie im Schatten aus, wie angeleuchtet? */
+static byte toneTab[2][256];
+#define TONE_DARK   0
+#define TONE_GLOW   1
+
+static void
+InitTones(void)
+{
+    word c, v;
+
+    for (c = 0; c < 256; c++) {
+        v = c & 15;
+        toneTab[TONE_DARK][c] = (byte) ((c & 0xf0) | (v > 4 ? v - 4 : v / 2));
+        toneTab[TONE_GLOW][c] = (byte) COL(CR_YELLOW, 8 + v / 2);
+    }
+}
+
+/* Punkte l .. r-1 der Zeile y toenen, auf das Stueck begrenzt */
+static void
+ToneSpan(sword y, sword l, sword r, word tone)
+{
+    if (y < cvT || y >= cvB) return;
+    if (l < cvL) l = cvL;
+    if (r > cvR) r = cvR;
+    if (l < r) MapBytes(cvP + (word) (y - cvT) * cvW + (word) (l - cvL), toneTab[tone], r - l);
+}
+static void
+ToneBox(sword l, sword t, sword r, sword b, word tone)
+{
+    for (; t < b; t++) ToneSpan(t, l, r, tone);
+}
+
+/* Halbe Breite eines Kreises vom Radius 255 in der Hoehe 0 .. 63 (von 64) */
+static const byte circle[64] = {
+    255,255,255,255,255,254,254,253,253,252,252,251,250,250,249,248,
+    247,246,245,244,242,241,239,238,236,235,233,231,229,227,225,223,
+    221,218,216,213,211,208,205,202,199,196,192,189,185,181,177,173,
+    169,164,159,154,149,143,137,130,123,116,108,99,89,77,63,45
+};
+
+/* Halbe Breite einer Ellipse (rx, ry) in der Hoehe i ueber der Mitte */
+static sword
+OvalHalf(sword rx, sword ry, sword i)
+{
+    if (i < 0) i = -i;
+    if (i > ry) return 0;
+    return (sword) ((dword) circle[(word) i * 63 / (word) ry] * (word) rx / 255);
+}
+
+/* Ellipse toenen, Mitte x, y */
+static void
+ToneOval(sword x, sword y, sword rx, sword ry, word tone)
+{
+    sword i, w;
+
+    if (ry < 1) return;
+    for (i = -ry; i <= ry; i++) {
+        if (y + i < cvT || y + i >= cvB) continue;
+        w = OvalHalf(rx, ry, i);
+        ToneSpan(y + i, x - w, x + w + 1, tone);
+    }
+}
+
+/* Ring toenen: Kreis vom Radius r ohne den Kreis vom Radius q */
+static void
+ToneRing(sword x, sword y, sword r, sword q, word tone)
+{
+    sword i, w, v;
+
+    for (i = -r; i <= r; i++) {
+        if (y + i < cvT || y + i >= cvB) continue;
+        w = OvalHalf(r, r, i);
+        if (i <= -q || i >= q) {
+            ToneSpan(y + i, x - w, x + w + 1, tone);
+        } else {
+            v = OvalHalf(q, q, i);
+            ToneSpan(y + i, x - w, x - v, tone);
+            ToneSpan(y + i, x + v + 1, x + w + 1, tone);
+        }
+    }
+}
+
+/***********************************************************************
+ *              DrawRuns
+ ***********************************************************************
+ * ZWECK:       Eine Zeile aus Lauflaengen malen, auf das Stueck begrenzt.
+ * PARAMETER:   p   die Zeile: Bytes
+ *                    0           Ende
+ *                    1 .. 63     so viele Punkte ueberspringen
+ *                    64 .. 127   n - 63 Punkte in der folgenden Farbe
+ *                    128 .. 255  n - 127 einzelne Farben folgen
+ *              d   Anfang der Zeile im Stueck
+ *              x   wo die Zeile beginnt, ab der linken Kante des Stuecks
+ ***********************************************************************/
+static void
+DrawRuns(const byte *p, byte *d, sword x)
+{
+    word  k;
+    sword n, a, e, w = (sword) cvW;
+
+    while (x < w && (k = *p++) != 0) {
+        if (k < 64) {
+            x += k;
+            continue;
+        }
+        if (k < 128) {
+            n = k - 63;
+            a = (x < 0) ? 0 : x;
+            e = (x + n > w) ? w : x + n;
+            if (a < e) FillPair(d + a, *p * 0x101, e - a);
+            p++;
+        } else {
+            n = k - 127;
+            a = (x < 0) ? 0 : x;
+            e = (x + n > w) ? w : x + n;
+            if (a < e) CopyFwd(d + a, p + (a - x), e - a);
+            p += n;
+        }
+        x += n;
+    }
+}
+
+/* Bild nr so malen, dass sein Bezugspunkt auf x, y liegt. Der Bilderblock
+ * wird nur dafuer gesperrt; GEOS darf ihn danach wieder auslagern. */
+static void
+DrawSprite(word nr, sword x, sword y)
+{
+    optr        o;
+    const byte *p;
+    byte       *d;
+    sword       t, b;
+
+    x -= SPR_X(nr);
+    y -= SPR_Y(nr);
+    t = y;
+    b = y + SPR_H(nr);
+    if (t < cvT) t = cvT;
+    if (b > cvB) b = cvB;
+    if (t >= b || x >= cvR || x + SPR_W(nr) <= cvL) return;
+    o = sprTab[szi][nr];
+    MemLock(OptrToHandle(o));
+    p = (const byte *) LMemDeref(o);
+    d = cvP + (word) (t - cvT) * cvW;
+    for (; t < b; t++) {
+        /* am Anfang steht die Lage der Zeilen, je ein Wort */
+        DrawRuns(p + ((const word *) p)[t - y], d, x - cvL);
+        d += cvW;
+    }
+    MemUnlock(OptrToHandle(o));
+}
+
+/* Rechteck, das Bild nr dabei bedeckt */
+static void
+SpriteBox(word nr, sword x, sword y, Box *b)
+{
+    b->l = x - SPR_X(nr);
+    b->t = y - SPR_Y(nr);
+    b->r = b->l + SPR_W(nr);
+    b->b = b->t + SPR_H(nr);
+}
+
+/***********************************************************************
+ *              Hoelzer in jeder Lage
+ ***********************************************************************/
+
+#define MAX_ROWS    1900        /* so hoch wie das hoechste Spielfeld */
+static sword spanL[MAX_ROWS], spanR[MAX_ROWS];  /* je Zeile ab cvT */
+static sword spanT, spanB;                      /* benutzte Zeilen, ab cvT */
+
+/* Loecher des Holzes, das gerade gemalt wird: Mitte und Radius */
+typedef struct {
+    sword x, y, r;
+} Cut;
+static Cut  cuts[MAX_PH + 1];
+static word sCutN;
+
+/* Womit EmitRow malt */
+#define INK_COLOR   0           /* inkCol */
+#define INK_SHADOW  1           /* abdunkeln, nur auf dem Brett */
+#define INK_WOOD    2           /* Maserung in Richtung inkDu, inkDv */
+static byte  inkKind, inkCol;
+static sword inkX, inkY;        /* hier ist die Maserung bei inkU, inkV */
+static word  inkU, inkV;
+static sword inkDu, inkDv;      /* 256 = ein Punkt der Maserung */
+static const byte *inkTex;      /* gesperrt: TEXP_ROWS Zeilen zu 256 Bytes */
+#define TEXP_ROWS   64
+
+/* Halbkreis: Richtungen von -90 bis +90 Grad in 8 Schritten */
+static const sword fanC[9] = { 0, 6270, 11585, 15137, 16384, 15137, 11585, 6270, 0 };
+static const sword fanS[9] = { -16384, -15137, -11585, -6270, 0, 6270, 11585, 15137, 16384 };
+
+/* Vieleck beginnen: noch keine Zeile belegt */
+static void
+SpanStart(sword top, sword bottom)
+{
+    sword i;
+
+    spanT = (top < cvT) ? 0 : top - cvT;
+    spanB = (bottom > cvB) ? cvB - cvT : bottom - cvT;
+    for (i = spanT; i < spanB; i++) {
+        spanL[i] = 32000;
+        spanR[i] = -32000;
+    }
+}
+
+/* Kante des Vielecks, Koordinaten in 1/16 Punkt */
+static void
+SpanEdge(sword x0, sword y0, sword x1, sword y1)
+{
+    sword  t, b, i, x;
+    sdword pos, step;
+
+    if (y0 > y1) {
+        i = y0; y0 = y1; y1 = i;
+        i = x0; x0 = x1; x1 = i;
+    }
+    t = (y0 + 7) >> 4;                  /* Zeilen, deren Mitte dazwischen liegt */
+    b = (y1 + 7) >> 4;
+    if (t >= b) return;
+    step = (((sdword) (x1 - x0)) << 12) / (y1 - y0);        /* 1/4096 je 1/16 */
+    pos = ((sdword) x0 << 12) + step * ((t << 4) + 8 - y0);
+    step <<= 4;
+    t -= cvT;
+    b -= cvT;
+    if (t < spanT) {
+        pos += step * (spanT - t);
+        t = spanT;
+    }
+    if (b > spanB) b = spanB;
+    for (; t < b; t++, pos += step) {
+        x = (sword) ((pos + 32768L) >> 16);
+        if (x < spanL[t]) spanL[t] = x;
+        if (x > spanR[t]) spanR[t] = x;
+    }
+}
+
+/***********************************************************************
+ *              SpanCapsule
+ ***********************************************************************
+ * ZWECK:       Einen Stab mit runden Enden in Zeilen zerlegen.
+ * PARAMETER:   x, y    Anfang in 1/16 Punkt
+ *              dx, dy  bis zum Ende (0, 0 = Scheibe)
+ *              c, s    Richtung, 16384 = 1
+ *              r       halbe Breite in 1/16 Punkt
+ ***********************************************************************/
+static void
+SpanCapsule(sword x, sword y, sword dx, sword dy, sword c, sword s, sword r)
+{
+    sword px, py, lx, ly, fx, fy, x1 = x + dx, y1 = y + dy;
+    sword top = (y < y1) ? y : y1, bot = (y < y1) ? y1 : y;
+    word  i;
+
+    SpanStart((top - r) >> 4, ((bot + r) >> 4) + 2);
+    if (spanT >= spanB) return;
+    /* vom Anfang nach hinten, vom Ende nach vorn gewoelbt */
+    lx = ly = 0;
+    for (i = 0; i <= 8; i++) {
+        fx = DOT14(fanC[i], c, -fanS[i], s);
+        fy = DOT14(fanC[i], s, fanS[i], c);
+        px = x1 + DOT14(fx, r, 0, 0);
+        py = y1 + DOT14(fy, r, 0, 0);
+        if (i) SpanEdge(lx, ly, px, py);
+        lx = px;
+        ly = py;
+    }
+    for (i = 0; i <= 8; i++) {
+        fx = DOT14(fanC[i], c, -fanS[i], s);
+        fy = DOT14(fanC[i], s, fanS[i], c);
+        px = x - DOT14(fx, r, 0, 0);
+        py = y - DOT14(fy, r, 0, 0);
+        SpanEdge(lx, ly, px, py);
+        lx = px;
+        ly = py;
+    }
+    /* zurueck zum ersten Punkt */
+    SpanEdge(lx, ly, x1 + DOT14(s, r, 0, 0), y1 - DOT14(c, r, 0, 0));
+}
+
+/* Maserung: n Punkte ab d */
+static void
+WoodRow(byte *d, word n, word u, word v)
+{
+    const byte *t = inkTex;
+    byte        add = inkCol;
+    word        du = inkDu, dv = inkDv;
+
+    do {
+        *d++ = t[(v & 0x3f00) | (u >> 8)] + add;
+        u += du;
+        v += dv;
+    } while (--n);
+}
+
+/* Punkte l .. r-1 der Zeile y malen, die Loecher ab cuts[k] aussparen */
+static void
+EmitRow(sword y, sword l, sword r, word k)
+{
+    sword w, h;
+    byte *d;
+
+    for (; k < sCutN; k++) {
+        h = y - cuts[k].y;
+        if (h >= cuts[k].r || h <= -cuts[k].r) continue;
+        w = OvalHalf(cuts[k].r, cuts[k].r, h);
+        if (cuts[k].x - w >= r || cuts[k].x + w <= l) continue;
+        EmitRow(y, l, cuts[k].x - w, k + 1);
+        l = cuts[k].x + w;
+    }
+    if (inkKind == INK_SHADOW) {
+        if (l < brdL) l = brdL;
+        if (r > brdR) r = brdR;
+        ToneSpan(y, l, r, TONE_DARK);
+        return;
+    }
+    if (l < cvL) l = cvL;
+    if (r > cvR) r = cvR;
+    if (l >= r) return;
+    d = cvP + (word) (y - cvT) * cvW + (word) (l - cvL);
+    if (inkKind == INK_COLOR) {
+        FillPair(d, inkCol * 0x101, r - l);
+    } else {
+        w = l - inkX;
+        h = y - inkY;
+        WoodRow(d, r - l, inkU + (word) w * (word) inkDu - (word) h * (word) inkDv,
+                inkV + (word) w * (word) inkDv + (word) h * (word) inkDu);
+    }
+}
+
+/* Alle Zeilen des Vielecks malen */
+static void
+EmitSpans(void)
+{
+    sword i;
+
+    for (i = spanT; i < spanB; i++) {
+        if (inkKind == INK_SHADOW && (i + cvT < brdT || i + cvT >= brdB)) continue;
+        if (spanL[i] < spanR[i]) EmitRow(i + cvT, spanL[i], spanR[i], 0);
+    }
+}
+
+/* Brett-Koordinate in 1/16 Einheit -> Bild in 1/16 Punkt */
+#define SCR(v)      ((sword) ((sdword) (v) * sz >> 3))
+
+/* Loecher des Holzes in Bildpunkten; grow macht sie groesser */
+static void
+SetCuts(const Plank *p, sword ox, sword oy, sword grow)
+{
+    word k;
+    Pt   q;
+
+    sCutN = 0;
+    for (k = 0; k < p->nHole; k++) {
+        ToWorld(p, p->hole[k].x, p->hole[k].y, &q);
+        cuts[sCutN].x = brdX + ox + ((SCR(q.x) + 8) >> 4);
+        cuts[sCutN].y = brdY + oy + ((SCR(q.y) + 8) >> 4);
+        cuts[sCutN++].r = Z(7) + grow;
+    }
+    if (p->ri) {
+        cuts[sCutN].x = brdX + ox + ((SCR(PX16(p->x)) + 8) >> 4);
+        cuts[sCutN].y = brdY + oy + ((SCR(PX16(p->y)) + 8) >> 4);
+        cuts[sCutN++].r = ((SCR(p->ri) + 8) >> 4) + grow;
+    }
+}
+
+/* Alle Staebe des Holzes, um (ox, oy) 1/16 Punkte verschoben und um inset
+ * schmaler */
+static void
+Strokes(const Plank *p, sword ox, sword oy, sword inset)
+{
+    const Stroke *s;
+    word  i;
+    sword c, d;
+    Pt    a;
+
+    for (i = 0, s = p->st; i < p->nStroke; i++, s++) {
+        ToWorld(p, s->ax, s->ay, &a);
+        a.x = (brdX << 4) + SCR(a.x);
+        a.y = (brdY << 4) + SCR(a.y);
+        c = DOT14(s->ux, p->cs, -s->uy, p->sn);
+        d = DOT14(s->ux, p->sn, s->uy, p->cs);
+        if (inkKind == INK_WOOD) {              /* Maserung laengs */
+            inkX = a.x >> 4;
+            inkY = a.y >> 4;
+            inkDu = c >> 6;
+            inkDv = -(d >> 6);
+            inkU = (word) (p->color * 37 + i * 90) << 8;
+            inkV = (word) (p->color * 11 + i * 23) << 8;
+        }
+        SpanCapsule(a.x + ox, a.y + oy, SCR(DOT14(s->len, c, 0, 0)), SCR(DOT14(s->len, d, 0, 0)),
+                    c, d, SCR(s->r) - inset);
+        EmitSpans();
+    }
+}
+
+/***********************************************************************
+ *              DrawPlank
+ ***********************************************************************
+ * ZWECK:       Ein Holz malen: Schatten, Umriss, dunkle und helle Kante,
+ *              Maserung. Licht kommt von links oben.
+ ***********************************************************************/
+static void
+DrawPlank(const Plank *p)
+{
+    sword e = Z(1) * 16 + 8;                    /* Dicke einer Kante */
+
+    inkKind = INK_SHADOW;
+    SetCuts(p, Z(3), Z(4), 0);
+    Strokes(p, Z(3) * 16, Z(4) * 16, 0);
+    inkKind = INK_COLOR;
+    inkCol = COL(CR_BARK, 1);
+    SetCuts(p, 0, 0, 0);
+    Strokes(p, 0, 0, 0);
+    inkCol = COL(p->color, 4);
+    SetCuts(p, 0, 0, Z(1));
+    Strokes(p, 0, 0, e);
+    inkCol = COL(p->color, 13);
+    Strokes(p, -e / 2, -e / 2, e + e / 2);
+    inkKind = INK_WOOD;
+    inkCol = COL(p->color, 5);
+    SetCuts(p, 0, 0, Z(2));
+    Strokes(p, 0, 0, 2 * e);
+}
+
+/* Rechteck auf dem Bild, das ein Holz mit Schatten bedeckt */
+static void
+PlankBox(const Plank *p, Box *b)
+{
+    const Stroke *s;
+    word  i, k;
+    sword x, y, r, len;
+    Pt    q;
+
+    b->l = b->t = 32000;
+    b->r = b->b = -32000;
+    for (i = 0, s = p->st; i < p->nStroke; i++, s++) {
+        r = (SCR(s->r) >> 4) + 1;
+        for (k = 0; k < 2; k++) {
+            len = k ? s->len : 0;
+            ToWorld(p, s->ax + DOT14(s->ux, len, 0, 0), s->ay + DOT14(s->uy, len, 0, 0), &q);
+            x = brdX + (SCR(q.x) >> 4);
+            y = brdY + (SCR(q.y) >> 4);
+            if (x - r < b->l) b->l = x - r;
+            if (y - r < b->t) b->t = y - r;
+            if (x + r + Z(3) + 2 > b->r) b->r = x + r + Z(3) + 2;
+            if (y + r + Z(4) + 2 > b->b) b->b = y + r + Z(4) + 2;
+        }
+    }
+}
+
+/***********************************************************************
+ *              Stueck beginnen und zeigen
+ ***********************************************************************/
+
+/* RUECKGABE: FALSE = kein Speicher */
+static Boolean
+CanvasOpen(sword l, sword t, sword r, sword b)
+{
+    if (!sCanvas) {
+        sCanvas = MemAlloc(CANVAS_MAX + sizeof(CanvasHead), HF_SWAPABLE, 0);
+        if (!sCanvas) return FALSE;
+    }
+    cvP = (byte *) MemLock(sCanvas) + sizeof(CanvasHead);
+    cvL = l;
+    cvT = t;
+    cvR = r;
+    cvB = b;
+    cvW = r - l;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CanvasShow
+ ***********************************************************************
+ * ZWECK:       Fertiges Stueck mit curGs auf den Bildschirm bringen.
+ * VORGEHEN:    COL_PAL: die Punkte bleiben, die Palette geht mit.
+ *              COL_256: umrechnen in die GEOS-Palette (palMap).
+ *              COL_16:  ebenso, und zwei Punkte kommen in ein Byte.
+ ***********************************************************************/
+static void
+CanvasShow(void)
+{
+    CanvasHead *h = (CanvasHead *) (cvP - sizeof(CanvasHead));
+    Bitmap     *bm = (Bitmap *) (cvP - sizeof(Bitmap));
+    const byte *a, *b;
+    byte       *s = cvP, *d;
+    word        x, y, rows = cvB - cvT;
+
+    if (sCol == COL_PAL) {
+        bm = &h->cb.CB_simple;
+        memset(&h->cb, 0, sizeof(CBitmap));
+        h->cb.CB_numScans = rows;
+        h->cb.CB_palette = sizeof(CBitmap);
+        h->cb.CB_data = sizeof(CanvasHead);
+        h->cb.CB_xres = h->cb.CB_yres = 72;
+        h->entries = 256;
+        memcpy(h->rgb, palRGB, sizeof(palRGB));
+        bm->B_type = BMF_8BIT | BMT_COMPLEX | BMT_PALETTE;
+    } else {
+        for (y = 0; y < rows; y++, s += cvW) {  /* erst jeder zweite Punkt */
+            x = ((word) cvL + (word) cvT + y) & 1;
+            a = palMap[(sCol == COL_16 ? 2 : 0) + x];
+            b = palMap[(sCol == COL_16 ? 2 : 0) + (x ^ 1)];
+            for (d = s, x = cvW / 2; x; x--) {
+                *d = a[*d];
+                d++;
+                *d = b[*d];
+                d++;
+            }
+            if (cvW & 1) *d = a[*d];
+        }
+        bm->B_type = BMF_8BIT;
+        if (sCol == COL_16) {                   /* zwei Punkte in ein Byte */
+            bm->B_type = BMF_4BIT;
+            s = d = cvP;
+            for (x = cvW / 2 * rows; x; x--) {
+                *d++ = (s[0] << 4) | s[1];
+                s += 2;
+            }
+        }
+    }
+    bm->B_width = cvW;
+    bm->B_height = rows;
+    bm->B_compact = BMC_UNCOMPACTED;
+    GrDrawBitmap(curGs, cvL, cvT, bm, 0);
+    MemUnlock(sCanvas);
+}
+
+static void
+CanvasFree(void)
+{
+    if (sCanvas) MemFree(sCanvas);
+    sCanvas = NullHandle;
+}
+
+#pragma code_seg()

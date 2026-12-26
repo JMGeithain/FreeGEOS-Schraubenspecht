@@ -1,0 +1,375 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Schraubenspecht 1.0 fuer FreeGEOS
+ *  DATEI:     srtafel.goh  -  Leiste, Knoepfe, Sprechblase und Tafel
+ *
+ *  Alles mit Schrift zeichnet GEOS direkt. Die Leiste oben sagt, was zu
+ *  tun ist; die Tafel liegt ueber dem Brett: Titel, Auswahl der Bretter
+ *  und "Geschafft!".
+ *
+ ***********************************************************************/
+
+#pragma code_seg("HudCode")
+
+/***********************************************************************
+ *              Farben
+ ***********************************************************************/
+
+/* Farbnamen: Index in colTab */
+#define CL_BLACK    0
+#define CL_WHITE    1
+#define CL_BAR      2           /* GEOS-Grau */
+#define CL_BARD     3           /* Schattenkante */
+#define CL_TITLE    4           /* Kopfzeilen */
+#define CL_ACCENT   5           /* hervorgehobener Text */
+#define CL_GOLD     6           /* Sterne */
+#define NUM_CL      7
+
+/* Farbe des GEOS-Farbwuerfels, r, g, b = 0 .. 5 */
+#define P(r, g, b)  (40 + 36 * (r) + 6 * (g) + (b))
+
+/* Palettennummer: [0] mit 16 Farben, [1] mit mehr */
+static const byte colTab[2][NUM_CL] = {
+    { C_BLACK, C_WHITE, C_LIGHT_GRAY, C_DARK_GRAY, C_BLUE, C_RED, C_YELLOW },
+    { C_BLACK, C_WHITE, P(4,4,4), P(2,2,2), P(1,1,3), P(4,0,0), P(5,3,0) }
+};
+
+static void
+TextColor(word c)
+{
+    GrSetTextColor(curGs, CF_INDEX, colTab[sCol != COL_16][c], 0, 0);
+}
+static void
+Fill(word c, sword l, sword t, sword r, sword b)
+{
+    GrSetAreaColor(curGs, CF_INDEX, colTab[sCol != COL_16][c], 0, 0);
+    GrFillRect(curGs, l, t, r, b);
+}
+
+/***********************************************************************
+ *              Text
+ ***********************************************************************/
+
+static char  tBuf[80];                  /* hier werden Texte zusammengesetzt */
+static word  tLen;
+
+static void
+TNew(void)
+{
+    tLen = 0;
+    tBuf[0] = 0;
+}
+
+/* Text anhaengen */
+static void
+TStr(const char *s)
+{
+    while (*s && tLen < sizeof(tBuf) - 1) tBuf[tLen++] = *s++;
+    tBuf[tLen] = 0;
+}
+
+/* Zahl anhaengen */
+static void
+TNum(word v)
+{
+    char d[6];
+    word n = 5;
+
+    d[5] = 0;
+    do {
+        d[--n] = (char) ('0' + v % 10);
+        v /= 10;
+    } while (v);
+    TStr(d + n);
+}
+
+static sword fontDy;                    /* siehe Font() */
+
+/***********************************************************************
+ *              Font
+ ***********************************************************************
+ * ZWECK:       Schrift einstellen: die Systemschrift von GEOS (sFont,
+ *              normalerweise Berkeley), dieselbe wie in Menues und
+ *              Knoepfen.
+ * PARAMETER:   size  Punktgroesse beim kleinsten Massstab; sie waechst mit
+ *                    dem Fenster (sz)
+ *              bold  fett
+ * VORGEHEN:    Berkeley ist Punkt fuer Punkt gezeichnet und nur in den
+ *              Groessen aus sizes[] vorhanden. Genommen wird die groesste,
+ *              die nicht ueber die gewuenschte hinausgeht. fontDy rueckt den
+ *              Text um den halben Unterschied nach unten (TDraw), damit er
+ *              in seiner Zeile mittig bleibt.
+ ***********************************************************************/
+static void
+Font(word size, Boolean bold)
+{
+    static const byte sizes[] = { 18, 14, 12, 10, 9 };
+    word i, want = (word) Z(size);
+
+    for (i = 0; i < sizeof(sizes) - 1 && sizes[i] > want; i++) ;
+    fontDy = ((sword) want - (sword) sizes[i]) / 2;
+    GrSetFont(curGs, sFont, MakeWWFixed(sizes[i]));
+    GrSetTextStyle(curGs, bold ? TS_BOLD : 0, bold ? 0 : TS_BOLD);
+}
+
+/* tBuf zeichnen: ab x, um x zentriert oder bis x */
+#define AT_LEFT     0
+#define AT_MID      1
+#define AT_RIGHT    2
+static void
+TDraw(word how, sword x, sword y)
+{
+    sword w = (sword) GrTextWidth(curGs, tBuf, tLen);
+
+    if (how == AT_MID) x -= w / 2;
+    if (how == AT_RIGHT) x -= w;
+    GrDrawText(curGs, x, y + fontDy, tBuf, tLen);
+}
+
+/* tBuf kuerzen, bis er in die Breite passt; vorher kleiner schreiben */
+static void
+TFit(sword width, word size, Boolean bold)
+{
+    while (size > 5 && (sword) GrTextWidth(curGs, tBuf, tLen) > width) {
+        Font(--size, bold);
+    }
+    while (tLen > 1 && (sword) GrTextWidth(curGs, tBuf, tLen) > width) {
+        tBuf[--tLen] = 0;
+    }
+}
+
+/* Einen Text aus StringsUI zeichnen */
+static void
+TLine(word how, sword x, sword y, word col, optr text)
+{
+    TextColor(col);
+    TNew();
+    TStr(STR(text));
+    TDraw(how, x, y);
+}
+
+/***********************************************************************
+ *              Leiste oben und Knoepfe
+ ***********************************************************************/
+
+/* Kasten mit Kante wie die GEOS-Bedienelemente: raised = erhaben,
+ * sonst eingelassen; fill = Farbe innen */
+static void
+Bevel(sword l, sword t, sword r, sword b, Boolean raised, word fill)
+{
+    Fill(raised ? CL_WHITE : CL_BARD, l, t, r, b);
+    Fill(raised ? CL_BARD : CL_WHITE, l + 1, t + 1, r, b);
+    Fill(fill, l + 1, t + 1, r - 1, b - 1);
+}
+
+static void
+PaintButton(word n)
+{
+    static const optr texts[NUM_BTN] = { @StrZurueck, @StrTipp, @StrBohren, @StrNeu };
+    const Box *b = &solid[n];
+    Boolean can = CanButton(n);
+    sword   x = (b->l + b->r) / 2, y = (b->t + b->b) / 2 - Z(6);
+    sword   i = (sBtnDown == n + 1) ? 1 : 0;
+
+    Fill(CL_BLACK, b->l, b->t, b->r, b->b);
+    Bevel(b->l + 1, b->t + 1, b->r - 1, b->b - 1, !i, CL_BAR);
+    Font(10, TRUE);
+    if (!can) TLine(AT_MID, x + 1, y + 1, CL_WHITE, texts[n]);  /* nicht waehlbar */
+    TLine(AT_MID, x + i, y + i, can ? CL_BLACK : CL_BARD, texts[n]);
+}
+
+/* Teile von HUD_... neu zeichnen */
+static void
+PaintHud(word parts)
+{
+    sword x = W - Z(8);
+    word  i;
+
+    if (parts & HUD_MSG) {
+        Fill(CL_BAR, 0, 0, W, hudH - 1);
+        Fill(CL_WHITE, 0, 0, W, 1);
+        Fill(CL_BLACK, 0, hudH - 1, W, hudH);
+        Font(12, TRUE);
+        if (sMode != M_TITLE) {                 /* rechts: Zuege und Vorgabe */
+            TNew();
+            TStr(STR(@StrZuege));
+            TNum(sMoves);
+            TStr(STR(@StrZiel));
+            TNum(ParMoves());
+            TextColor(CL_TITLE);
+            TDraw(AT_RIGHT, x, Z(2));
+            x -= Z(120);
+        }
+        TNew();
+        if (sMode != M_TITLE) {
+            TStr(STR(@StrBrett));
+            TNum(sLevel + 1);
+            TStr(":  ");
+        }
+        TStr(STR(sMsg));
+        if (sMsgNum) {                          /* Zahl fuer das Zeichen # */
+            for (i = 0; i < tLen && tBuf[i] != '#'; i++) ;
+            if (i < tLen) {
+                char rest[60];
+                strcpy(rest, tBuf + i + 1);
+                tLen = i;
+                TNum(sMsgNum);
+                TStr(rest);
+            }
+        }
+        TextColor(sMsgLoud ? CL_ACCENT : CL_BLACK);
+        TFit(x - Z(10), 12, TRUE);
+        TDraw(AT_LEFT, Z(8), Z(2));
+    }
+    if (parts & HUD_BUTTON) {
+        for (i = 0; i < NUM_BTN; i++) PaintButton(i);
+    }
+}
+
+/* Sprechblase beschriften. where = nur, wenn sie dieses Rechteck beruehrt;
+ * NULL = immer */
+static void
+PaintSpeech(const Box *where)
+{
+    if (!sBubText) return;
+    if (where && !OVERLAP(where->l, where->t, where->r, where->b,
+                          bubL, bubT, bubR, bubB)) return;
+    Font(10, TRUE);
+    TNew();
+    TStr(STR(sBubText));
+    TFit(bubR - bubL - Z(8), 10, TRUE);
+    TextColor(CL_BLACK);
+    TDraw(AT_MID, (bubL + bubR) / 2, (bubT + bubB) / 2 - Z(6));
+}
+
+/***********************************************************************
+ *              Tafel: Titel und Spielende
+ ***********************************************************************/
+
+/* Grundplatte wie ein GEOS-Dialog: erhabene graue Flaeche mit Kopfzeile */
+static void
+PanelFrame(optr head)
+{
+    const Box *p = &solid[SOLID_PANEL];
+
+    Fill(CL_BLACK, p->l, p->t, p->r, p->b);
+    Bevel(p->l + 1, p->t + 1, p->r - 1, p->b - 1, TRUE, CL_BAR);
+    Bevel(p->l + 5, p->t + 5, p->r - 5, p->b - 5, FALSE, CL_BAR);
+    Fill(CL_TITLE, p->l + 6, p->t + 6, p->r - 6, p->t + Z(25));
+    Font(12, TRUE);
+    TLine(AT_MID, (p->l + p->r) / 2, p->t + Z(9), CL_WHITE, head);
+}
+
+/* Kleiner Stern aus Rechtecken, Mitte x, y (Auswahl der Bretter) */
+static void
+TinyStar(sword x, sword y, word col)
+{
+    sword e = Z(1);
+
+    Fill(col, x - 3 * e, y - e, x + 3 * e + 1, y + 1);
+    Fill(col, x - e, y - 3 * e, x + e + 1, y + 2 * e);
+    Fill(col, x - 2 * e, y, x + 2 * e + 1, y + 2 * e);
+}
+
+/* Auswahl der Bretter: Feld n auf der Tafel */
+static void
+LevelBox(word n, Box *b)
+{
+    const Box *p = &solid[SOLID_PANEL];
+
+    b->l = p->l + Z(12) + (sword) (n % LV_COLS) * Z(LV_W);
+    b->t = p->t + Z(30) + (sword) (n / LV_COLS) * Z(LV_H);
+    b->r = b->l + Z(LV_W - 3);
+    b->b = b->t + Z(LV_H - 3);
+}
+
+static void
+PaintLevels(void)
+{
+    word i, k;
+    Box  b;
+
+    for (i = 0; i < NUM_LEVELS; i++) {
+        LevelBox(i, &b);
+        Fill(i == sPick ? CL_ACCENT : CL_BLACK, b.l - 1, b.t - 1, b.r + 1, b.b + 1);
+        if (i == sPick) Fill(CL_ACCENT, b.l - 2, b.t - 2, b.r + 2, b.b + 2);
+        Bevel(b.l, b.t, b.r, b.b, TRUE, i > LastOpen() ? CL_BARD : CL_BAR);
+        Font(10, TRUE);
+        TNew();
+        TNum(i + 1);
+        TextColor(i > LastOpen() ? CL_BAR : CL_BLACK);
+        TDraw(AT_MID, (b.l + b.r) / 2, b.t + Z(1));
+        for (k = 0; k < sSave.stars[i]; k++) {
+            TinyStar((b.l + b.r) / 2 + Z(8) * ((sword) k * 2 - sSave.stars[i] + 1) / 2,
+                     b.b - Z(4), sCol == COL_16 ? CL_ACCENT : CL_GOLD);
+        }
+    }
+}
+
+/* Bild auf die graue Tafel setzen */
+static void
+PanelSprite(word nr, sword x, sword y)
+{
+    Box b;
+
+    SpriteBox(nr, x, y, &b);
+    b.l &= ~7;
+    b.r = (b.r + 7) & ~7;
+    if (!CanvasOpen(b.l, b.t, b.r, b.b)) return;
+    FillBox(b.l, b.t, b.r, b.b, COL(CR_GRAY, sCol == COL_16 ? 10 : 12));   /* wie CL_BAR */
+    DrawSprite(nr, x, y);
+    CanvasShow();
+}
+
+static void
+PaintPanel(void)
+{
+    const Box *p = &solid[SOLID_PANEL];
+    sword mid = (p->l + p->r) / 2, y = p->t + Z(30);
+    word  i, n;
+
+    switch (sPanel) {
+    case PN_TITLE:
+        PanelFrame(@StrWillkommen);
+        Font(18, TRUE);
+        TLine(AT_MID, mid + 1, y + 1, CL_WHITE, @StrName);
+        TLine(AT_MID, mid, y, CL_TITLE, @StrName);
+        Font(10, FALSE);
+        TLine(AT_MID, mid, y + Z(24), CL_BLACK, @StrTitel1);
+        TLine(AT_MID, mid, y + Z(37), CL_BLACK, @StrTitel2);
+        TLine(AT_MID, mid, y + Z(50), CL_BLACK, @StrTitel3);
+        Font(10, TRUE);
+        TLine(AT_MID, mid, y + Z(70), CL_ACCENT, @StrTitel4);
+        break;
+    case PN_LEVELS:
+        PanelFrame(@StrAuswahl);
+        PaintLevels();
+        break;
+    case PN_WIN:
+        PanelFrame(@StrGeschafft);
+        n = sStarsNow;
+        for (i = 0; i < 3; i++) {
+            PanelSprite(i < n && sEndT >= 24 + i * 10 ? SP_GOLD : SP_GREY,
+                        mid + ((sword) i - 1) * Z(40), y + Z(20));
+        }
+        Font(10, FALSE);
+        TNew();
+        TNum(sMoves);
+        TStr(STR(@StrZuegeEnde));
+        TNum(ParMoves());
+        TStr(")");
+        TextColor(CL_BLACK);
+        TDraw(AT_MID, mid, y + Z(44));
+        if (!n) {
+            TLine(AT_MID, mid, y + Z(57), CL_BLACK, @StrGezeigt);
+        } else if (n < 3) {
+            TLine(AT_MID, mid, y + Z(57), CL_BLACK, sHelped ? @StrOhneHilfe : @StrKuerzer);
+        } else TLine(AT_MID, mid, y + Z(57), CL_BLACK, @StrPerfekt);
+        Font(10, TRUE);
+        TLine(AT_MID, mid, y + Z(74), CL_ACCENT,
+              !n ? @StrJetztDu : sLevel + 1 < NUM_LEVELS ? @StrWeiter : @StrAlle);
+        break;
+    }
+}
+
+#pragma code_seg()

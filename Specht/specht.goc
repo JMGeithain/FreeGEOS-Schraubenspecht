@@ -1,0 +1,1132 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Schraubenspecht 1.0 fuer FreeGEOS
+ *  DATEI:     specht.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
+ *
+ *  Ein Denkspiel im Wald: Bunte Hoelzer sind auf ein Brett geschraubt.
+ *  Wer die Schrauben geschickt in freie Loecher versetzt, laesst ein Holz
+ *  nach dem anderen herunterfallen. Der Specht fiebert mit.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+/* So liest sich das Programm:
+ *   specht.goc    diese Datei: Klassen, Menues, globaler Zustand, ganz
+ *                 unten die Nachrichten (@method)
+ *   srlogik.goh   der Spielablauf: Zuege, Zurueck, Tipp, Eingaben
+ *   srphysik.goh  Schrauben und Hoelzer: pendeln, fallen, haengen bleiben
+ *   srbeweg.goh   Specht, Holzwurm, fliegende Schrauben, Konfetti
+ *   srbild.goh    Wald, Brett und was sich darauf geaendert hat
+ *   srtafel.goh   Leiste, Knoepfe, Sprechblase und Tafel
+ *   srmal.goh     Bilder im Speicher zusammensetzen, dazu srasm.h
+ *   srton.goh     die Klaenge
+ *   srlevel.goh   die Bretter samt Loesungen (erzeugt von tools/level.c)
+ *   srsprite.goh  Palette und Bilder (erzeugt von tools/make_sprites.py)
+ *   sricon.goh, srlogo.goh   Programmsymbol und Logo
+ *
+ * Ablauf: Ein Zeitgeber schickt dem Spielfeld SRField 30-mal je Sekunde
+ * MSG_SRF_TICK. Dort rechnet Step() (srlogik.goh) einen Schritt weiter,
+ * danach zeichnet DrawChanges() (srbild.goh) nur die Stellen neu, an denen
+ * sich etwas geaendert hat. Maus, Tasten und Menues aendern nur den Zustand.
+ *
+ * Zwei Threads: Das Spielfeld laeuft im UI-Thread, der Prozess-Thread
+ * spielt die Klaenge.
+ *
+ * Groesse: Das Spielfeld W x H ist immer so gross wie die Ansicht. Aendert
+ * sie sich, teilt Layout() alles neu ein. Bilder, Schrift und Abstaende
+ * gibt es in vier Groessen; Z(v) rechnet um.
+ */
+
+@include <stdapp.goh>
+@include <Objects/helpCC.goh>
+#include <timer.h>
+#include <string.h>
+#include <input.h>
+#include <initfile.h>
+#include <sound.h>
+#include "srasm.h"
+
+/***********************************************************************
+ *              Konstanten
+ ***********************************************************************/
+
+#define HELP_FILE   "Schraubenspecht Hilfe" /* USERDATA\HELP */
+#define INI_CAT     "Schraubenspecht"       /* Abschnitt in GEOS.INI */
+
+#define MIN_W       568         /* kleinstes Spielfeld */
+#define MIN_H       384
+#define MAX_W       2000        /* groesstes: 16 * W muss in ein sword passen */
+#define MAX_H       1880
+
+/* Zeit: ein Schritt dauert 2 Ticks der GEOS-Uhr (60 je Sekunde) */
+#define STEP_TICKS  2
+#define MAX_CATCHUP 5           /* langsamer Rechner: so viele Schritte je
+                                 * Bild nachholen, darueber laeuft es langsamer */
+#define SLEEP_AFTER 1500        /* so lange tut niemand etwas: der Specht
+                                 * schlaeft ein */
+#define FLY_STEPS   11          /* Flug einer Schraube */
+#define BACK_STEPS  14          /* Zuruecknehmen eines Zuges */
+#define NUM_HIST    60          /* so viele Zuege lassen sich zuruecknehmen */
+
+/* Spielzustand (sMode) */
+#define M_TITLE     0
+#define M_GAME      1
+#define M_OVER      2
+
+/* Tafel (sPanel) */
+#define PN_NONE     0
+#define PN_TITLE    1
+#define PN_LEVELS   2
+#define PN_WIN      3
+#define LV_COLS     8           /* Auswahl der Bretter: 8 x 6 Felder */
+#define LV_ROWS     6
+#define LV_W        33
+#define LV_H        27
+
+/* Optionen: Bits von SROptList und sOpts */
+#define OPT_SOUND   1
+#define OPT_HINTS   2           /* freie Loecher zeigen */
+#define OPT_GUESTS  4           /* Holzwurm, Schmetterling, Wolken */
+
+/* Farben: Kennungen von SRColorList (sCol) */
+#define COL_16      0
+#define COL_256     1
+#define COL_PAL     2           /* Bitmaps mit eigener Palette */
+
+/* Reihen der eigenen Palette (tools/make_sprites.py); 2 .. 8 sind auch die
+ * Farben der Hoelzer in srlevel.goh */
+#define CR_GRAY     0
+#define CR_MAPLE    1
+#define CR_RED      2
+#define CR_ORANGE   3
+#define CR_YELLOW   4
+#define CR_GREEN    5
+#define CR_BLUE     6
+#define CR_VIOLET   7
+#define CR_NUT      8
+#define CR_BARK     9
+#define CR_STEEL    10
+#define CR_GRASS    11
+#define CR_SKY      12
+#define CR_FIR      13
+#define CR_WORM     14
+#define CR_FAR      15
+
+/* Was an einem Loch zu sehen ist: Bits in holeMark und holeShown */
+#define MK_SCREW    1           /* eine Schraube steckt darin */
+#define MK_FREE     2           /* dorthin passt die aufgenommene */
+#define MK_TIP      4           /* dorthin zeigt der Tipp */
+#define MK_CURSOR   8           /* Auswahl mit den Pfeiltasten */
+#define MK_PULSE    4           /* ab diesem Bit: Groesse des Rings, 0 .. 3 */
+
+/* Rechtecke, die GEOS direkt zeichnet: Index in solid */
+#define BTN_UNDO    0
+#define BTN_TIP     1
+#define BTN_DRILL   2
+#define BTN_NEW     3
+#define NUM_BTN     4
+#define SOLID_PANEL 4
+#define NUM_SOLID   5
+
+/* Klaenge, Index in sndTab (srton.goh) */
+#define SND_OUT     0
+#define SND_IN      1
+#define SND_NO      2
+#define SND_KNOCK   3
+#define SND_THUD    4
+#define SND_PECK    5
+#define SND_TIP     6
+#define SND_UNDO    7
+#define SND_GIGGLE  8
+#define SND_STAR    9
+#define SND_WIN     10
+#define NUM_SND     11
+
+/***********************************************************************
+ *              Klassen
+ ***********************************************************************/
+
+/* Prozess: Start, Ende, Klaenge */
+@class SRProcessClass, GenProcessClass;
+    @message void MSG_SRP_SOUND(word snd);  /* Klang SND_... spielen */
+@endc;
+
+/* Inhalt der Ansicht: meldet neue Groessen, gibt Tasten an das Spielfeld */
+@class SRContentClass, VisContentClass;
+@endc;
+
+/* Das Spielfeld. Alle Menuepunkte schicken ihre Nachricht hierher;
+ * Handler ganz unten in dieser Datei. */
+@class SRFieldClass, VisClass;
+    @message void MSG_SRF_TICK();           /* vom Zeitgeber */
+    @message Boolean MSG_SRF_KEY(word character, word flags);
+    @message void MSG_SRF_LEVELS();         /* Auswahl der Bretter */
+    @message void MSG_SRF_RESTART();        /* Brett von vorn */
+    @message void MSG_SRF_UNDO();           /* Zug zuruecknehmen */
+    @message void MSG_SRF_TIP();            /* einen Zug vorschlagen */
+    @message void MSG_SRF_DRILL();          /* Zusatzloch bohren lassen */
+    @message void MSG_SRF_SHOW();           /* Loesung vorfuehren */
+    @message void MSG_SRF_FULLSCREEN();     /* volle Fenstergroesse ein/aus */
+    @message (GEN_BOOLEAN_GROUP_APPLY_MSG) MSG_SRF_SET_OPTIONS;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_SRF_SET_COLORS;
+@endc;
+
+/* neverSaved: Der Prozess-Zustand wird nicht in eine Datei gesichert */
+@classdecl SRProcessClass, neverSaved;
+@classdecl SRContentClass;
+@classdecl SRFieldClass;
+
+/***********************************************************************
+ *              Programm, Symbol, Texte
+ ***********************************************************************/
+
+@start AppResource;
+
+@object GenApplicationClass SRApp = {
+    GI_visMoniker = list { @SRTextMoniker, @SRLargeIconMoniker,
+                           @SRSmallIconMoniker, @SRTinyIconMoniker,
+                           @SRMiniIconMoniker };
+    GI_comp = @SRPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @SRPrimary;
+    ATTR_GEN_HELP_FILE = HELP_FILE;
+}
+
+@visMoniker SRTextMoniker = "Schraubenspecht";
+
+@end AppResource;
+
+@start ICONRESOURCE, data;
+@include "sricon.goh"
+@include "srlogo.goh"
+@end ICONRESOURCE;
+
+/* Alle Texte im Spielfeld - im ResEdit uebersetzbar. Umlaute im
+ * GEOS-Zeichensatz als Oktalzahl: \212 = ae, \232 = oe, \237 = ue,
+ * \206 = Ue, \247 = scharfes s. */
+@start StringsUI, data;
+
+@chunk char StrName[]      = "Schraubenspecht";
+/* Leiste oben. An die Stelle von # kommt eine Zahl. */
+@chunk char StrBrett[]     = "Brett ";
+@chunk char StrZuege[]     = "Z\237ge ";
+@chunk char StrZiel[]      = "  Ziel ";
+@chunk char StrMsgNimm[]   = "Klick auf eine Schraube.";
+@chunk char StrMsgLoch[]   = "Und jetzt auf ein freies Loch!";
+@chunk char StrMsgTipp[]   = "Tipp: die leuchtende Schraube in das leuchtende Loch.";
+@chunk char StrMsgAbseits[] = "Von hier wei\247 ich keinen Weg. Noch einmal Tipp: # zur\237ck.";
+@chunk char StrMsgFest[]   = "Kein Loch ist frei! Nimm einen Zug zur\237ck oder lass bohren.";
+@chunk char StrMsgBohrt[]  = "Der Specht bohrt ein Zusatzloch ...";
+@chunk char StrMsgGebohrt[] = "Ein Loch mehr! Wohin mit den Schrauben?";
+@chunk char StrMsgZeig[]   = "So geht es (Klick: selbst weitermachen)";
+@chunk char StrMsgFertig[] = "Alle H\232lzer sind unten!";
+/* Knoepfe, moeglichst kurz */
+@chunk char StrZurueck[]   = "Zur\237ck";
+@chunk char StrTipp[]      = "Tipp";
+@chunk char StrBohren[]    = "Bohren";
+@chunk char StrNeu[]       = "Von vorn";
+/* Das sagt der Specht; hoechstens 22 Zeichen passen in die Blase */
+@chunk char StrLos1[]      = "Auf geht's!";
+@chunk char StrLos2[]      = "Das schaffst du!";
+@chunk char StrLos3[]      = "Nur nicht verschrauben!";
+@chunk char StrLos4[]      = "Klopf, klopf!";
+@chunk char StrRums[]      = "Rums!";
+@chunk char StrPrima[]     = "Prima!";
+@chunk char StrMoment[]    = "Moment, es wackelt noch!";
+@chunk char StrVielleicht[] = "Vielleicht so?";
+@chunk char StrHmm[]       = "Hmm ...";
+@chunk char StrOhje[]      = "Oje, alles voll!";
+@chunk char StrHolzDavor[] = "Da ist Holz davor!";
+@chunk char StrErstSchraube[] = "Erst eine Schraube!";
+@chunk char StrHierBohren[] = "Soll ich hier bohren?";
+@chunk char StrSchauZu[]   = "Schau gut zu!";
+@chunk char StrHurra[]     = "Hurra!";
+@chunk char StrKitzelt[]   = "Hihi, das kitzelt!";
+@chunk char StrKicher[]    = "Ein Holzwurm!";
+@chunk char StrZzz[]       = "Zzz ...";
+/* Tafeln */
+@chunk char StrWillkommen[] = "Willkommen!";
+@chunk char StrTitel1[]    = "Versetze die Schrauben, bis alle H\232lzer";
+@chunk char StrTitel2[]    = "heruntergefallen sind. Eine Schraube passt nur,";
+@chunk char StrTitel3[]    = "wo kein Holz im Weg ist.";
+@chunk char StrTitel4[]    = "Klick oder Leertaste: Los geht's!";
+@chunk char StrAuswahl[]   = "Welches Brett soll es sein?";
+@chunk char StrGeschafft[] = "Geschafft!";
+@chunk char StrZuegeEnde[] = " Z\237ge (Ziel: ";
+@chunk char StrPerfekt[]   = "Besser geht es kaum.";
+@chunk char StrOhneHilfe[] = "Drei Sterne gibt es ohne Tipp und Bohren.";
+@chunk char StrKuerzer[]   = "Drei Sterne gibt es mit weniger Z\237gen.";
+@chunk char StrGezeigt[]   = "Sterne gibt es, wenn du es selbst schaffst.";
+@chunk char StrJetztDu[]   = "Klick: Jetzt bist du dran!";
+@chunk char StrWeiter[]    = "Klick: n\212chstes Brett";
+@chunk char StrAlle[]      = "Das war das letzte Brett!";
+
+@end StringsUI;
+
+/* Palette und Bilder samt Nummern SP_..., die Bretter */
+@include "srsprite.goh"
+@include "srlevel.goh"
+
+/***********************************************************************
+ *              Hauptfenster
+ ***********************************************************************/
+
+@start Interface;
+
+/* Laesst sich in der Groesse aendern und oeffnet sich maximiert (siehe
+ * MSG_GEN_PROCESS_OPEN_APPLICATION). "Beenden" fuegt die UI an das
+ * Spiel-Menue an. */
+@object GenPrimaryClass SRPrimary = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @SRGameMenu, @SROptMenu, @SRView, @SRAboutDialog;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+    HINT_CENTER_WINDOW;
+    ATTR_GEN_HELP_CONTEXT = "TOC";
+}
+
+/* ---------- Spiel ---------- */
+
+@object GenInteractionClass SRGameMenu = {
+    GI_visMoniker = 'S', "Spiel";
+    GI_comp = @SRLevelsTrigger, @SRRestartTrigger, @SRUndoTrigger, @SRTipTrigger,
+              @SRDrillTrigger, @SRShowTrigger, @SRFullTrigger, @SRAboutTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_FILE_MENU);
+}
+@object GenTriggerClass SRLevelsTrigger = {
+    GI_visMoniker = 'w', "Brett ausw\212hlen (B)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_LEVELS;
+}
+@object GenTriggerClass SRRestartTrigger = {
+    GI_visMoniker = 'v', "Brett von vorn (N)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_RESTART;
+}
+@object GenTriggerClass SRUndoTrigger = {
+    GI_visMoniker = 'Z', "Zug zur\237cknehmen (Z)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_UNDO;
+}
+@object GenTriggerClass SRTipTrigger = {
+    GI_visMoniker = 'T', "Tipp geben (H)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_TIP;
+}
+@object GenTriggerClass SRDrillTrigger = {
+    GI_visMoniker = 'o', "Zusatzloch bohren (D)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_DRILL;
+}
+@object GenTriggerClass SRShowTrigger = {
+    GI_visMoniker = 'L', "L\232sung vorf\237hren (L)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_SHOW;
+}
+@object GenTriggerClass SRFullTrigger = {
+    GI_visMoniker = 'F', "Volle Fenstergr\232\247e ein/aus (V)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_FULLSCREEN;
+}
+@object GenTriggerClass SRAboutTrigger = {
+    GI_visMoniker = 'I', "Info \237ber Schraubenspecht";
+    GTI_destination = @SRAboutDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+/* Info-Fenster wie bei Rechner, Metronom und Dame */
+@object GenInteractionClass SRAboutDialog = {
+    GI_visMoniker = "Info \237ber Schraubenspecht";
+    GI_comp = @SRAboutLine1, @SRAboutLine2, @SRAboutLogoGlyph,
+              @SRAboutLine4, @SRAboutLine5, @SRAboutOK;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+    HINT_MINIMUM_SIZE = { SST_PIXELS | 280, 0, 0 };     /* ganzer Titel */
+}
+@object GenGlyphClass SRAboutLine1 = { GI_visMoniker = "Schraubenspecht"; }
+@object GenGlyphClass SRAboutLine2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass SRAboutLogoGlyph = { GI_visMoniker = list { @SRAboutLogo }; }
+@object GenGlyphClass SRAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
+@object GenGlyphClass SRAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+/* VMO_CANCEL: auch Esc schliesst das Fenster */
+@object GenTriggerClass SRAboutOK = {
+    GI_visMoniker = @VMO_CANCEL, "OK";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* ---------- Optionen ---------- */
+
+@object GenInteractionClass SROptMenu = {
+    GI_visMoniker = 'O', "Optionen";
+    GI_comp = @SROptList, @SRColorGroup;
+    GII_visibility = GIV_POPUP;
+}
+@object GenBooleanGroupClass SROptList = {
+    GI_comp = @SROptSound, @SROptHints, @SROptGuests;
+    GBGI_selectedBooleans = OPT_SOUND | OPT_HINTS | OPT_GUESTS;
+    GBGI_destination = @SRField;
+    GBGI_applyMsg = MSG_SRF_SET_OPTIONS;
+}
+@object GenBooleanClass SROptSound = {
+    GI_visMoniker = 'T', "T\232ne (T)";
+    GBI_identifier = OPT_SOUND;
+}
+@object GenBooleanClass SROptHints = {
+    GI_visMoniker = 'L', "Freie L\232cher zeigen";
+    GBI_identifier = OPT_HINTS;
+}
+@object GenBooleanClass SROptGuests = {
+    GI_visMoniker = 'H', "Holzwurm, Schmetterling und Wolken";
+    GBI_identifier = OPT_GUESTS;
+}
+
+/* Farbsatz; beim ersten Start passend zum Bildschirm gewaehlt */
+@object GenInteractionClass SRColorGroup = {
+    GI_comp = @SRColorList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenItemGroupClass SRColorList = {
+    GI_comp = @SRCol16, @SRCol256, @SRColPal;
+    GIGI_selection = COL_PAL;
+    GIGI_destination = @SRField;
+    GIGI_applyMsg = MSG_SRF_SET_COLORS;
+}
+@object GenItemClass SRCol16 = {
+    GI_visMoniker = '1', "16 Farben";
+    GII_identifier = COL_16;
+}
+@object GenItemClass SRCol256 = {
+    GI_visMoniker = '2', "256 Farben";
+    GII_identifier = COL_256;
+}
+@object GenItemClass SRColPal = {
+    GI_visMoniker = 'V', "Viele Farben (64K und mehr)";
+    GII_identifier = COL_PAL;
+}
+
+/* ---------- Spielfeld ---------- */
+
+/* Fuellt das ganze Fenster, keine Bildlaufleisten; alle Tasten gehen an
+ * SRContent. Die Anfangsgroesse gilt fuer das nicht maximierte Fenster. */
+@object GenViewClass SRView = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GVI_content = @SRContent;
+    GVI_attrs = @default | GVA_FOCUSABLE | GVA_SEND_ALL_KBD_CHARS;
+    GVI_color = { C_GREEN, 0, 0, 0 };
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+    HINT_INITIAL_SIZE = { SST_PCT_OF_FIELD_WIDTH | PCT_75,
+                          SST_PCT_OF_FIELD_HEIGHT | PCT_70, 0 };
+    HINT_MINIMUM_SIZE = { SST_PIXELS | MIN_W, SST_PIXELS | MIN_H, 0 };
+    HINT_DEFAULT_FOCUS;
+    HINT_DEFAULT_TARGET;
+}
+
+@end Interface;
+
+/* Inhalt der Ansicht, immer so gross wie sie, mit dem Spielfeld als
+ * einzigem Kind */
+@start Content;
+
+@object SRContentClass SRContent = {
+    VCI_comp = @SRField;
+    VCNI_view = SRView;
+    VCNI_attrs = @default | VCNA_SAME_WIDTH_AS_VIEW | VCNA_SAME_HEIGHT_AS_VIEW;
+}
+@object SRFieldClass SRField = {
+}
+
+@end Content;
+
+/***********************************************************************
+ *              Globaler Zustand
+ ***********************************************************************/
+
+/* Orte auf dem Bild in 1/16 Bildpunkt, damit alles glatt laeuft */
+#define FIX(v)      ((sword) ((v) * 16))    /* Punkte -> 1/16 */
+#define PIX(v)      ((sword) ((v) >> 4))    /* 1/16 -> Punkte */
+
+/* Massstab: szi = 0 .. 3 waehlt die Bilder, sz ist er in Achteln */
+static word    szi;
+static sword   sz = 8;
+static FontID  sFont = FID_BERKELEY;    /* Systemschrift, siehe Font() */
+#define Z(v)        ((sword) ((sword) (v) * sz / 8))
+#define SPR_W(n)    ((sword) sprSize[szi][n][0])
+#define SPR_H(n)    ((sword) sprSize[szi][n][1])
+#define SPR_X(n)    ((sword) sprSize[szi][n][2])    /* Bezugspunkt */
+#define SPR_Y(n)    ((sword) sprSize[szi][n][3])
+
+/* Rechteck; rechts und unten gehoeren nicht mehr dazu */
+typedef struct {
+    sword l, t, r, b;
+} Box;
+#define OVERLAP(l1, t1, r1, b1, l2, t2, r2, b2) \
+    ((l1) < (r2) && (l2) < (r1) && (t1) < (b2) && (t2) < (b1))
+
+/* Etwas Bewegliches: wo steht es gerade auf dem Bildschirm? */
+typedef struct {
+    Boolean on;
+    Box     box;
+} Shown;
+
+/* Groesse des Spielfelds und die Aufteilung daraus, siehe Layout */
+static sword   W = MIN_W, H = MIN_H;
+static sword   sLaidW, sLaidH;              /* dafuer wurde gerechnet, 0 = nie */
+static sword   hudH;                        /* Hoehe der Leiste */
+static sword   brdX, brdY;                  /* Nullpunkt des Bretts */
+static sword   brdL, brdT, brdR, brdB;      /* das sichtbare Brett */
+static sword   trunkL;                      /* linke Kante des Baumstamms */
+static sword   perchX, perchY;              /* hier sitzt der Specht */
+static sword   bubL, bubT, bubR, bubB;      /* Sprechblase ohne Spitze */
+static Box     solid[NUM_SOLID];            /* Knoepfe und Tafel */
+
+@include "srphysik.goh"
+
+/* ---------- Spielstand; steht so auch in der GEOS.INI ---------- */
+
+#define SAVE_VERSION 1
+typedef struct {
+    byte    version;            /* SAVE_VERSION */
+    byte    level;              /* zuletzt gespieltes Brett, ab 0 */
+    byte    stars[NUM_LEVELS];  /* 0 = noch nicht geschafft, sonst 1 .. 3 */
+} Save;
+static Save    sSave;
+
+/* ---------- Bewegliche Dinge ---------- */
+
+/* Loecher des Bretts */
+static byte    holeMark[MAX_HOLES];         /* MK_...: was leuchtet */
+static byte    holeAir[MAX_HOLES];          /* seine Schraube ist in der Luft */
+static byte    holeTurn[MAX_HOLES];         /* Drehbild des Kopfes, 0 .. 5 */
+static byte    holeSpin[MAX_HOLES];         /* dreht sich noch so lange */
+static byte    holeShown[MAX_HOLES], turnShown[MAX_HOLES];  /* auf dem Bild */
+
+/* Hoelzer: wo und wie sie auf dem Bildschirm stehen (srbild.goh) */
+static Shown   plankShown[MAX_PLANKS];
+static struct {
+    byte    on;
+    sword   x, y;
+    word    a;
+} plankSeen[MAX_PLANKS];
+static byte    plankWas[MAX_PLANKS];        /* war im letzten Schritt noch da */
+
+/* Schrauben in der Luft; flights[FL_HELD] ist die aufgenommene */
+#define NUM_FLIGHTS 5
+#define FL_HELD     0
+typedef struct {
+    Boolean on;
+    byte    to;                 /* Zielloch */
+    byte    turn;               /* Drehbild */
+    word    t;
+    sword   x, y, z;            /* Punkt auf dem Brett darunter, Hoehe */
+    sword   sx, sy, sz;         /* Anfang */
+    Shown   shown;
+} Flight;
+static Flight  flights[NUM_FLIGHTS];
+
+/* Der Specht */
+static struct {
+    byte    mode;               /* BM_... */
+    byte    pic;                /* Bild SP_... */
+    byte    eye, beak;          /* Bilder ab SP_EYE_L, SP_BEAK_N */
+    byte    mood;               /* MD_... */
+    word    moodT;              /* so lange noch; 0 = bis auf weiteres */
+    word    t;
+    sword   x, y, hop;          /* Bezugspunkt des Bildes */
+    Boolean moved, face;        /* neu zeichnen: alles, nur das Gesicht */
+    Shown   shown;
+} bird;
+#define BM_SIT      0           /* sitzt auf dem Ast */
+#define BM_GO       1           /* fliegt zum Brett */
+#define BM_PECK     2           /* bohrt */
+#define BM_BACK     3           /* fliegt heim */
+#define EY_LEFT     0
+#define EY_FRONT    1
+#define EY_RIGHT    2
+#define EY_DOWN     3
+#define EY_UP       4
+#define EY_CLOSED   5
+#define EY_HAPPY    6
+#define EY_SAD      7
+#define MD_NONE     0
+#define MD_HAPPY    1
+#define MD_SAD      2
+#define MD_CHEER    3
+#define MD_SLEEP    4
+
+/* Der Holzwurm schaut manchmal aus einem Loch */
+static struct {
+    Boolean on, moved;
+    byte    hole, pic;          /* Bild ab SP_WORM0 */
+    word    t, wait, laugh;
+    Shown   shown;
+} worm = { FALSE, FALSE, 0, 0, 0, 240 };
+
+/* Schmetterling */
+static struct {
+    Boolean on;
+    byte    dir;                /* Fluegelstellung */
+    word    t, wait;
+    sword   x, y;               /* 1/16 Punkt */
+    sword   ground;             /* mittlere Hoehe im Fenster */
+    Shown   shown;
+} fly = { FALSE, 0, 0, 300 };
+
+/* Wolken, Huegel, Tannen, Blumen */
+#define NUM_CLOUDS  3
+static struct {
+    byte    kind;
+    sword   x, y;
+    Boolean moved;
+} clouds[NUM_CLOUDS];
+typedef struct {
+    sword   x, y, rx, ry;       /* Mitte und Halbachsen */
+} Hill;
+static Hill    hills[3];
+#define NUM_FIRS    6
+#define NUM_DECO    14
+typedef struct {
+    byte    kind;
+    sword   x, y;
+} Deco;
+static Deco    firs[NUM_FIRS], deco[NUM_DECO];
+static word    sDecoN;
+static sword   grassY, sunX, sunY;
+
+/* Sterne, Konfetti und Spaene, Staub */
+#define NUM_STARS   12
+typedef struct {
+    Boolean on;
+    byte    size;               /* Bild SP_STAR0 + size */
+    word    t;                  /* so lange noch */
+    sword   x, y, vx, vy;       /* 1/16 Punkt */
+    Shown   shown;
+} Star;
+static Star    stars[NUM_STARS];
+
+#define NUM_BITS    30
+#define NUM_CONFETTI 6          /* Farben 0 .. 5 Konfetti, ab 6 Holzspaene */
+#define NUM_BITCOL  9
+typedef struct {
+    Boolean on;
+    byte    col;
+    sword   x, y, vx, vy;       /* 1/16 Punkt */
+    word    turn, spin;         /* Winkel und Drehung je Schritt */
+    Shown   shown;
+} Bit;
+static Bit     bits[NUM_BITS];
+
+#define NUM_PUFFS   6
+typedef struct {
+    Boolean on;
+    word    t;
+    sword   x, y;               /* Bildpunkte */
+    Shown   shown;
+} Puff;
+static Puff    puffs[NUM_PUFFS];
+
+/* ---------- Ablauf ---------- */
+
+static byte    sMode = M_TITLE;
+static word    sClock;                      /* Schritte seit dem Start */
+static word    sEndT;                       /* Schritte seit dem Sieg */
+static word    sIdle;                       /* so lange tat niemand etwas */
+static word    sLevel;                      /* Brett, ab 0 */
+static word    sMoves;
+static byte    sStarsNow;                   /* Sterne fuer dieses Mal */
+static Boolean sHelped;                     /* Tipp oder Bohrer benutzt */
+static word    sSel;                        /* aufgenommene Schraube: Loch + 1 */
+static word    sPick;                       /* Auswahl der Bretter */
+
+/* gepruefte Loesung: von, nach, danach noch uebrige Hoelzer */
+#define MAX_SOL     48
+static byte    sSol[MAX_SOL][3];
+static word    sSolN;
+static byte    sTip[2];                     /* Tipp: von, nach */
+static word    sTipT;                       /* leuchtet noch so lange */
+static Boolean sWarned;                     /* schon gesagt: kein Weg */
+static Boolean sShow;                       /* Loesung wird vorgefuehrt */
+static word    sShowT;
+
+/* Verlauf zum Zuruecknehmen: Lage vor jedem Zug, im Block sHistMem */
+typedef struct {
+    byte    on, nPin;
+    sdword  x, y, ang;
+    byte    pin[MAX_PH];
+} PlankState;
+typedef struct {
+    byte    from, to;
+    PlankState pl[MAX_PLANKS];
+} Hist;
+static MemHandle sHistMem;
+static word    sHistN;
+static Hist    sBack;                       /* dieser wird gerade zurueckgenommen */
+static PlankState sBackFrom[MAX_PLANKS];    /* von hier */
+static word    sBackT;                      /* so viele Schritte noch */
+static word    sRewind;                     /* so viele Zuege noch */
+
+/* ---------- Maus und Tastatur ---------- */
+
+static word    sPress;                      /* gedrueckte Schraube + 1 */
+static sword   sFocusX, sFocusY;            /* dorthin schaut der Specht */
+static word    sBtnDown;                    /* gedrueckter Knopf + 1 */
+static byte    sCursor = NO_HOLE;           /* Auswahl mit den Pfeiltasten */
+
+/* ---------- Zeichnen ---------- */
+
+static GStateHandle curGs;                  /* hierhin malen alle Funktionen */
+static byte    sCol = COL_PAL;              /* COL_... */
+static sword   orgX, orgY;                  /* Ecke des Spielfelds im Fenster */
+static Boolean sOpen;                       /* Fenster ist zu sehen */
+static Boolean sFull;                       /* beim naechsten Tick alles neu */
+static byte    sHudDirty;                   /* HUD_... */
+#define HUD_MSG     1
+#define HUD_BUTTON  2
+#define HUD_ALL     3
+static byte    sPulse;                      /* Takt der Ringe */
+
+static byte    sPanel = PN_TITLE;
+static Boolean sPanelNew;                   /* eben erschienen, verschwunden */
+static optr    sMsg;                        /* Text in der Leiste */
+static word    sMsgNum;                     /* Zahl darin statt # */
+static Boolean sMsgLoud;                    /* hervorgehoben */
+static optr    sBubText;                    /* Sprechblase, NullOptr = keine */
+static word    sBubT;
+static Boolean sBubNew;
+static Shown   sBubShown;
+
+static word    sQuiet;                      /* siehe Snd */
+static byte    sOpts = OPT_SOUND | OPT_HINTS | OPT_GUESTS;
+
+/* ---------- Zeitgeber ---------- */
+
+static TimerHandle sTimer;
+static word    sTimerId;
+static Boolean sTimerOn;
+static dword   sLastTick;                   /* TimerGetCount beim letzten Tick */
+static word    sAcc;                        /* noch nicht verbrauchte Ticks */
+
+/* Text aus StringsUI. Der Block ist gesperrt, solange das Programm laeuft
+ * (siehe MSG_GEN_PROCESS_OPEN_APPLICATION), darum gilt der Zeiger immer. */
+#define STR(o)      ((char *) LMemDeref(o))
+
+/* Funktionen, die schon weiter oben gebraucht werden */
+static Boolean InCanvas(const Box *b);
+static void    PaintPanel(void);
+static void    PaintHud(word parts);
+static void    PaintSpeech(const Box *where);
+static Boolean CanButton(word n);
+static word    ParMoves(void);
+static word    LastOpen(void);
+static void    Drilled(void);
+
+@include "srton.goh"
+@include "srmal.goh"
+@include "srbild.goh"
+@include "srtafel.goh"
+@include "srbeweg.goh"
+@include "srlogik.goh"
+
+/***********************************************************************
+ *              Zeitgeber
+ ***********************************************************************/
+
+/* Naechsten Tick bestellen. Der Zeitgeber laeuft nur einmal ab und wird
+ * am Ende von MSG_SRF_TICK neu gestellt; so stauen sich auf langsamen
+ * Rechnern keine Nachrichten. Hat das Zeichnen schon einen Teil der Zeit
+ * verbraucht, kommt der naechste Tick entsprechend frueher. */
+static void
+ArmTimer(void)
+{
+    if (!sTimerOn && sOpen) {
+        sTimerOn = TRUE;
+        sTimer = TimerStart(TIMER_EVENT_ONE_SHOT, @SRField,
+                            TimerGetCount() == sLastTick ? STEP_TICKS : STEP_TICKS - 1,
+                            MSG_SRF_TICK, 0, &sTimerId);
+    }
+}
+
+static void
+StopTimer(void)
+{
+    if (sTimerOn) {
+        TimerStop(sTimer, sTimerId);
+        sTimerOn = FALSE;
+    }
+}
+
+/***********************************************************************
+ *              Prozess: Start, Ende, Klang
+ ***********************************************************************/
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_OPEN_APPLICATION (SRProcessClass)
+ ***********************************************************************
+ * ZWECK:       Programmstart: Texte sperren, Einstellungen lesen,
+ *              Klaenge anmelden, Farben passend zum Bildschirm waehlen,
+ *              das zuletzt gespielte Brett auflegen, Fenster maximieren.
+ * AUFGERUFEN:  System beim Programmstart
+ * PARAMETER:   attachFlags, launchBlock, extraState (nicht benutzt)
+ ***********************************************************************/
+@method SRProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    DisplayScheme ds;
+    word          w, dc, got = 0;
+    Boolean       colKnown, full = TRUE;
+    dword         size;                 /* Systemgroesse, nicht benutzt */
+
+    MemLock(OptrToHandle(@StrName));
+    sFont = GrGetDefFontID(&size);
+    sSeed = TimerGetCount() * 40503L + 1;
+    InitTones();
+    sHistMem = MemAlloc(NUM_HIST * sizeof(Hist), HF_SWAPABLE, HAF_ZERO_INIT);
+
+    /* InitFileRead... geben FALSE zurueck, wenn der Eintrag da ist */
+    if (!InitFileReadInteger(INI_CAT, "Optionen", &w)) sOpts = (byte) w;
+    if (!InitFileReadInteger(INI_CAT, "Vollbild", &w)) full = (w != 0);
+    colKnown = !InitFileReadInteger(INI_CAT, "Farben", &w);
+    if (colKnown && w <= COL_PAL) sCol = (byte) w;
+    if (InitFileReadDataBuffer(INI_CAT, "Spielstand", &sSave, sizeof(sSave), &got) ||
+        got != sizeof(sSave) || sSave.version != SAVE_VERSION || sSave.level >= NUM_LEVELS) {
+        memset(&sSave, 0, sizeof(sSave));
+        sSave.version = SAVE_VERSION;
+    }
+    SoundInit();
+
+    /* Der Bildschirm muss bekannt sein, bevor das Fenster aufgeht */
+    @call SRApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
+    dc = (ds.DS_displayType & DT_DISP_CLASS) >> DT_DISP_CLASS_OFFSET;
+    if (!colKnown) {
+        sCol = (dc == DC_CF_RGB) ? COL_PAL :
+               (dc == DC_COLOR_8 || dc == DC_GRAY_8) ? COL_256 : COL_16;
+    }
+
+    /* Hinter der Titeltafel liegt schon das Brett */
+    StartLevel(sSave.level);
+    sMode = M_TITLE;
+    sPanel = PN_TITLE;
+    SetMsg(@StrName, 0, FALSE);
+    if (full) @call SRPrimary::MSG_GEN_DISPLAY_SET_MAXIMIZED();
+
+    @callsuper();
+
+    @call SRColorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sCol, FALSE);
+    @call SROptList::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sOpts, 0);
+}
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_CLOSE_APPLICATION (SRProcessClass)
+ ***********************************************************************
+ * ZWECK:       Programmende: Zeitgeber anhalten, Klaenge freigeben,
+ *              Einstellungen und Sterne sichern.
+ * AUFGERUFEN:  System beim Programmende
+ * RUECKGABE:   MemHandle der Oberklasse
+ ***********************************************************************/
+@method SRProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
+{
+    StopTimer();
+    SoundExit();
+    InitFileWriteData(INI_CAT, "Spielstand", &sSave, sizeof(sSave));
+    InitFileWriteInteger(INI_CAT, "Optionen", sOpts);
+    InitFileWriteInteger(INI_CAT, "Farben", sCol);
+    InitFileWriteInteger(INI_CAT, "Vollbild",
+                         @call SRPrimary::MSG_GEN_DISPLAY_GET_MAXIMIZED() ? 1 : 0);
+    InitFileCommit();
+    MemUnlock(OptrToHandle(@StrName));
+    return @callsuper();
+}
+
+/* Klang spielen: hier im Prozess-Thread, dem die Klaenge gehoeren */
+@method SRProcessClass, MSG_SRP_SOUND
+{
+    PlaySound(snd);
+}
+
+/***********************************************************************
+ *              Inhalt der Ansicht: Groesse, Tastatur
+ ***********************************************************************/
+
+/* Groesse der Ansicht uebernehmen, in den erlaubten Grenzen */
+static void
+TakeSize(word w, word h)
+{
+    W = (w < MIN_W) ? MIN_W : (w > MAX_W) ? MAX_W : (sword) w;
+    H = (h < MIN_H) ? MIN_H : (h > MAX_H) ? MAX_H : (sword) h;
+    if (W == sLaidW && H == sLaidH) return;
+    Layout();
+}
+
+/* GEOS soll das Spielfeld in der neuen Groesse anordnen und zeichnen */
+static void
+FieldInvalid(void)
+{
+    @call SRField::MSG_VIS_MARK_INVALID(VOF_GEOMETRY_INVALID | VOF_IMAGE_INVALID,
+                                        VUM_DELAYED_VIA_UI_QUEUE);
+}
+
+/* Fenster geht auf oder bekommt eine andere Groesse */
+@method SRContentClass, MSG_META_CONTENT_VIEW_WIN_OPENED
+{
+    TakeSize(viewWidth, viewHeight);
+    @callsuper();
+    FieldInvalid();
+}
+@method SRContentClass, MSG_META_CONTENT_VIEW_SIZE_CHANGED
+{
+    TakeSize(viewWidth, viewHeight);
+    @callsuper();
+    FieldInvalid();
+}
+
+/* Taste gedrueckt oder losgelassen: ohne Alt/Strg zuerst dem Spielfeld
+ * anbieten. Was es nicht kennt, bekommt die Oberklasse (Menuekuerzel). */
+@method SRContentClass, MSG_META_KBD_CHAR
+{
+    if (!(flags & CF_STATE_KEY) &&
+        !((flags >> 8) & (SS_LALT | SS_RALT | SS_LCTRL | SS_RCTRL))) {
+        if (@call SRField::MSG_SRF_KEY(character, flags)) return;
+    }
+    @callsuper();
+}
+
+/***********************************************************************
+ *              Spielfeld (SRFieldClass): Fenster und Zeichnen
+ ***********************************************************************/
+
+@method SRFieldClass, MSG_VIS_RECALC_SIZE
+{
+    return MAKE_SIZE_DWORD(W, H);
+}
+
+/* Fenster geht auf: ab jetzt wird gezeichnet, die Uhr laeuft. */
+@method SRFieldClass, MSG_VIS_OPEN
+{
+    @callsuper();
+    sOpen = TRUE;
+    sLastTick = TimerGetCount();
+    ArmTimer();
+    @call SRView::MSG_META_GRAB_FOCUS_EXCL();
+    @call SRView::MSG_META_GRAB_TARGET_EXCL();
+}
+
+/* Fenster geht zu oder wird zum Symbol: Uhr anhalten, Zeichenflaechen
+ * freigeben */
+@method SRFieldClass, MSG_VIS_CLOSE
+{
+    sOpen = FALSE;
+    StopTimer();
+    TexFree();
+    CanvasFree();
+    @callsuper();
+}
+
+/* GEOS will einen Teil des Spielfelds neu gezeichnet haben */
+@method SRFieldClass, MSG_VIS_DRAW
+{
+    Rectangle mb;
+
+    orgX = pself->VI_bounds.R_left;
+    orgY = pself->VI_bounds.R_top;
+    if (!sLaidW) return;
+    curGs = gstate;
+    GrSaveState(gstate);
+    GrApplyTranslation(gstate, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    GrGetMaskBounds(gstate, &mb);       /* rechts/unten einschliesslich */
+    if (mb.R_right >= mb.R_left && mb.R_bottom >= mb.R_top) {
+        ComposeAround(mb.R_left, mb.R_top, mb.R_right + 1, mb.R_bottom + 1, 0);
+        PaintSpeech(NULL);
+        PaintHud(HUD_ALL);
+        if (sPanel) PaintPanel();
+    }
+    GrRestoreState(gstate);
+    curGs = NullHandle;
+}
+
+/***********************************************************************
+ *              MSG_SRF_TICK (SRFieldClass)
+ ***********************************************************************
+ * ZWECK:       Der Herzschlag: das Spiel um die vergangene Zeit
+ *              weiterrechnen und das Geaenderte zeichnen.
+ * AUFGERUFEN:  Zeitgeber, siehe ArmTimer
+ ***********************************************************************/
+@method SRFieldClass, MSG_SRF_TICK
+{
+    dword now = TimerGetCount();
+    word  n;
+
+    sTimerOn = FALSE;
+    if (!sOpen || !sLaidW) return;
+
+    /* Aus der vergangenen Zeit werden Schritte. Langsame Rechner lassen
+     * Bilder aus, das Spiel bleibt gleich schnell. */
+    n = (now - sLastTick > 60) ? 60 : (word) (now - sLastTick);
+    sLastTick = now;
+    sAcc += n;
+    n = sAcc / STEP_TICKS;
+    sAcc -= n * STEP_TICKS;
+    if (n > MAX_CATCHUP) n = MAX_CATCHUP;
+    while (n--) Step();
+    DrawChanges();
+    ArmTimer();
+}
+
+/***********************************************************************
+ *              Spielfeld: Maus und Tastatur
+ ***********************************************************************/
+
+@method SRFieldClass, MSG_META_PTR
+{
+    retVal->flags = MRF_PROCESSED;
+    PointAt(xPosition - pself->VI_bounds.R_left, yPosition - pself->VI_bounds.R_top);
+}
+
+/* Maustaste gedrueckt. Schraube oder Knopf gefasst: Bewegung und Loslassen
+ * sollen auf jeden Fall hier ankommen. */
+@method SRFieldClass, MSG_META_START_SELECT
+{
+    retVal->flags = MRF_PROCESSED;
+    @send SRView::MSG_META_GRAB_FOCUS_EXCL();
+    ClickAt(xPosition - pself->VI_bounds.R_left, yPosition - pself->VI_bounds.R_top);
+    if (sPress || sBtnDown) @call SRField::MSG_VIS_GRAB_MOUSE();
+}
+
+@method SRFieldClass, MSG_META_END_SELECT
+{
+    retVal->flags = MRF_PROCESSED;
+    if (!sPress && !sBtnDown) return;
+    @call SRField::MSG_VIS_RELEASE_MOUSE();
+    ReleaseAt(xPosition - pself->VI_bounds.R_left, yPosition - pself->VI_bounds.R_top);
+}
+
+static void
+Fullscreen(void)
+{
+    if (@call SRPrimary::MSG_GEN_DISPLAY_GET_MAXIMIZED()) {
+        @call SRPrimary::MSG_GEN_DISPLAY_SET_NOT_MAXIMIZED();
+    } else {
+        @call SRPrimary::MSG_GEN_DISPLAY_SET_MAXIMIZED();
+    }
+}
+
+/* Leertaste oder Eingabe */
+static void
+PressCursor(void)
+{
+    if (sPanel) PanelOK();
+    else if (sCursor != NO_HOLE) PressHole(sCursor);
+}
+
+/* Taste aus MSG_META_KBD_CHAR. RUECKGABE: TRUE = verbraucht.
+ * character: oberes Byte Zeichensatz (CS_CONTROL = Steuertaste) */
+@method SRFieldClass, MSG_SRF_KEY
+{
+    byte    c = (byte) character;
+    Boolean used = TRUE;
+
+    if (flags & CF_RELEASE) return FALSE;
+    sIdle = 0;
+    if ((character >> 8) == CS_CONTROL) {
+        switch (c) {                            /* auch mit Wiederholung */
+        case VC_UP:     MoveCursor(0, -1); return TRUE;
+        case VC_DOWN:   MoveCursor(0, 1);  return TRUE;
+        case VC_LEFT:   MoveCursor(-1, 0); return TRUE;
+        case VC_RIGHT:  MoveCursor(1, 0);  return TRUE;
+        }
+    }
+    if (!(flags & CF_FIRST_PRESS)) return FALSE;
+    if ((character >> 8) == CS_CONTROL) {
+        switch (c) {
+        case VC_ENTER:  PressCursor(); break;
+        case VC_ESCAPE:
+            if (sPanel == PN_LEVELS) SetPanel(PN_NONE);
+            else if (sSel && !sShow) PressHole(sSel - 1);
+            else used = FALSE;
+            break;
+        case VC_BACKSPACE: TryUndo(); break;
+        case VC_F1:     HelpSendHelpNotification(HT_NORMAL_HELP, "TOC", HELP_FILE);
+                        break;
+        case VC_F2:     Restart(); break;
+        default:        used = FALSE;
+        }
+    } else {
+        switch (c) {
+        case ' ':           PressCursor(); break;
+        case 'b': case 'B': OpenLevels(); break;
+        case 'n': case 'N': Restart(); break;
+        case 'z': case 'Z': TryUndo(); break;
+        case 'h': case 'H': TryTip(); break;
+        case 'd': case 'D': TryDrill(); break;
+        case 'l': case 'L': ShowSolution(); break;
+        case 'v': case 'V': Fullscreen(); break;
+        case 't': case 'T':
+            sOpts ^= OPT_SOUND;
+            @call SROptList::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sOpts, 0);
+            break;
+        default:            used = FALSE;
+        }
+    }
+    return used;
+}
+
+/***********************************************************************
+ *              Spielfeld: Menues
+ ***********************************************************************/
+
+/* Nach einem Menuepunkt gehoert die Tastatur wieder dem Spielfeld */
+#define KEYS_BACK   @send SRView::MSG_META_GRAB_FOCUS_EXCL()
+
+@method SRFieldClass, MSG_SRF_LEVELS
+{
+    OpenLevels();
+    KEYS_BACK;
+}
+
+@method SRFieldClass, MSG_SRF_RESTART
+{
+    Restart();
+    KEYS_BACK;
+}
+
+@method SRFieldClass, MSG_SRF_UNDO
+{
+    TryUndo();
+    KEYS_BACK;
+}
+
+@method SRFieldClass, MSG_SRF_TIP
+{
+    TryTip();
+    KEYS_BACK;
+}
+
+@method SRFieldClass, MSG_SRF_DRILL
+{
+    TryDrill();
+    KEYS_BACK;
+}
+
+@method SRFieldClass, MSG_SRF_SHOW
+{
+    ShowSolution();
+    KEYS_BACK;
+}
+
+@method SRFieldClass, MSG_SRF_FULLSCREEN
+{
+    Fullscreen();
+    KEYS_BACK;
+}
+
+/* Schalter und Listen aus dem Menue Optionen */
+@method SRFieldClass, MSG_SRF_SET_OPTIONS
+{
+    sOpts = (byte) selectedBooleans;
+    if (!(sOpts & OPT_GUESTS)) {
+        fly.on = FALSE;
+        WormAway();
+    }
+}
+
+@method SRFieldClass, MSG_SRF_SET_COLORS
+{
+    sCol = (byte) selection;
+    sFull = TRUE;
+}
