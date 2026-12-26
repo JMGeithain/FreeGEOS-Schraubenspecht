@@ -92,7 +92,7 @@ In FreeGEOS (CI-latest, Dezember 2026) unter DOSBox 0.74 mit 60 000 Zyklen:
 1024 x 768 mit 64K Farben, 1280 x 1024 mit 256 Farben und VGA 640 x 480 mit 16
 Farben. Auf dem Fehlerprüf-Kernel: Maus, Tastatur, Bohren, Tipp, Zurücknehmen,
 Beenden und über 500 zufällige Eingaben. Alle 48 Lösungen, nachgespielt mit gcc
-und mit dem 16-Bit-Übersetzer, ergeben dieselbe Prüfsumme. Die Klänge kommen aus
-dem Soundtreiber, sind aber noch nicht angehört.
+und mit dem 16-Bit-Übersetzer, ergeben dieselbe Prüfsumme. Die Klänge sind
+angehört und in Ordnung.
 
 2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0
