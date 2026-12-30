@@ -1,5 +1,10 @@
-SCHRAUBENSPECHT 1.0 FšR FREEGEOS
+SCHRAUBENSPECHT 1.0.3 FšR FREEGEOS
 ================================
+
+NEU IN 1.0.3
+  Schraffur im Info-Fenster behoben: Dem Logo fehlte
+  die Endemarke GSEndString(). Sonst unver„ndert.
+  Lokal, nichts hochgeladen.
 
 Bunte H”lzer sind auf ein Brett geschraubt. Versetze die Schrauben, bis
 alle heruntergefallen sind. 48 Bretter; Specht und Holzwurm schauen zu.
@@ -20,7 +25,14 @@ BEDIENUNG
   B                              Brett ausw„hlen
   V                              volle Fenstergr”áe ein/aus
   T                              T”ne ein/aus
+  F1                          Hilfe ”ffnen (auch Fragezeichen)
 
 GEOS.INI  [Schraubenspecht]  Sterne und Optionen
 
+
+Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)
+
 2026 (c) by M”llerjaner - Johannes M”ller, Syhra
+
+HILFE: SPECHTH.000 (Schraubenspecht Hilfe) aus fertig\ nach USERDATA\HELP kopieren,
+  F1 oder das Fragezeichen ”ffnet die Hilfe.
