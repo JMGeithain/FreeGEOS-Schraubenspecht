@@ -1,5 +1,7 @@
 # Schraubenspecht für FreeGEOS
 
+**Version 1.0.3 (30. Dezember 2026):** Ursache der Schraffur im Info-Fenster behoben: Der GString des Info-Logos fehlte die Endemarke `GSEndString()`. Nur diese eine Zeile im Logo plus Versionsnummer geändert, sonst unverändert; die KI-Zeile „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“ steht unverändert im Info-Fenster. Von Johannes bestätigt und hochgeladen.
+
 Ein Denkspiel im Wald: Bunte Hölzer sind auf ein Brett geschraubt. Wer die
 Schrauben geschickt in freie Löcher versetzt, lässt ein Holz nach dem anderen
 herunterfallen. Der Specht fiebert mit, und manchmal schaut ein Holzwurm aus
@@ -15,6 +17,9 @@ einem Loch.
 
 `fertig/specht.geo` in den Ordner `WORLD` kopieren und **Schraubenspecht**
 öffnen. `spechtec.geo` ist die Fehlerprüf-Version.
+`fertig/SPECHTH.000` (»Schraubenspecht Hilfe«) in den Ordner `USERDATA\HELP` kopieren;
+F1 oder das Fragezeichen in der Titelleiste öffnet die Hilfe. Nur eine
+Sprachfassung mit demselben Langnamen darf dort liegen.
 
 ## Regeln
 
@@ -38,6 +43,7 @@ einem Loch.
 | N, F2 | Brett von vorn |
 | B | Brett auswählen |
 | V | volle Fenstergröße ein / aus |
+| F1, Fragezeichen | Hilfe öffnen |
 | T | Töne ein / aus |
 
 48 Bretter, von 2 bis 12 Hölzern. Offen ist immer das erste ungelöste und die
@@ -94,5 +100,25 @@ Farben. Auf dem Fehlerprüf-Kernel: Maus, Tastatur, Bohren, Tipp, Zurücknehmen,
 Beenden und über 500 zufällige Eingaben. Alle 48 Lösungen, nachgespielt mit gcc
 und mit dem 16-Bit-Übersetzer, ergeben dieselbe Prüfsumme. Die Klänge sind
 angehört und in Ordnung.
+
+## Änderungen
+
+- 1.0.1 (26. Dezember 2026): Echte GeoWrite-Hilfe `fertig/SPECHTH.000`
+  (»Schraubenspecht Hilfe«, Berkeley-Systemschrift, aus `hilfe/HILFE-VORSCHLAG.TXT`
+  erzeugt, gehört nach `USERDATA\HELP`). F1 löst die Hilfe nicht mehr selbst
+  per `HelpSendHelpNotification()` aus – diese Routine alloziert zuerst ihren
+  Block (bewegliche Ressourcen können dabei wandern) und kopiert die
+  Text-Literale erst danach über die alten Zeiger, was bei GeoWeihnacht 1.3
+  mit KR-09 abstürzte, sobald die Hilfedatei installiert war. F1 geht jetzt
+  als `MSG_META_BRING_UP_HELP` ans Hauptfenster, und die Oberfläche öffnet
+  die Hilfe über `ATTR_GEN_HELP_FILE` (Programmobjekt) und
+  `ATTR_GEN_HELP_CONTEXT "TOC"` (Hauptfenster und Ansicht) – derselbe Weg
+  wie der Fragezeichen-Knopf, kein Doppel-Öffnen. Nur lokal gebaut und in
+  Basebox geprüft (`bilder/hilfe.png`, farbkorrigiert), noch nicht
+  hochgeladen; Johannes' Retest steht aus.
+
+## Version 1.0.2 (28. Dezember 2026)
+
+Info-Fenster ergänzt: „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“. Übrige Info-Inhalte, Logo und ESC/OK unverändert; nur die Patch-Version ist erhöht. Noch nicht hochgeladen; Johannes’ Retest steht aus.
 
 2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0

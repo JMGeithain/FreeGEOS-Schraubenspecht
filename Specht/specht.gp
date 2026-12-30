@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   Schraubenspecht 1.0 fuer FreeGEOS
+#  PROJEKT:   Schraubenspecht 1.0.3 fuer FreeGEOS
 #  DATEI:     specht.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################
