@@ -104,7 +104,7 @@ angehört und in Ordnung.
 ## Änderungen
 
 - 1.0.1 (26. Dezember 2026): Echte GeoWrite-Hilfe `fertig/SPECHTH.000`
-  (»Schraubenspecht Hilfe«, Berkeley-Systemschrift, aus `hilfe/HILFE-VORSCHLAG.TXT`
+  (»Schraubenspecht Hilfe«, mit `tools/hilfe.py` aus `hilfe/schraubenspecht.txt`
   erzeugt, gehört nach `USERDATA\HELP`). F1 löst die Hilfe nicht mehr selbst
   per `HelpSendHelpNotification()` aus – diese Routine alloziert zuerst ihren
   Block (bewegliche Ressourcen können dabei wandern) und kopiert die
